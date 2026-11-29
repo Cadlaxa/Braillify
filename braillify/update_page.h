@@ -329,6 +329,26 @@ const char update_html[] PROGMEM = R"rawliteral(<!DOCTYPE html>
     const GITHUB_REPO = 'Cadlaxa/Braillify';
     const CURRENT_VER = '%VERSION%';
 
+    function getPin() {
+      let pin = sessionStorage.getItem('braillify_pin') || '';
+      if (!pin) {
+        const entered = prompt('Enter Braillify 4-digit PIN (leave blank if no PIN is set):');
+        if (entered && entered.trim()) {
+          pin = entered.trim();
+          sessionStorage.setItem('braillify_pin', pin);
+        }
+      }
+      return pin;
+    }
+    getPin();
+
+    function withPin(url) {
+      const pin = getPin();
+      if (!pin) return url;
+      const sep = url.includes('?') ? '&' : '?';
+      return `${url}${sep}pin=${encodeURIComponent(pin)}`;
+    }
+
     const ghSelect = document.getElementById('gh-ver-select');
     const ghFlashBtn = document.getElementById('gh-flash-btn');
     const relMeta = document.getElementById('rel-meta');
@@ -470,7 +490,8 @@ const char update_html[] PROGMEM = R"rawliteral(<!DOCTYPE html>
       }
     }
 
-    function startCountdownRedirect(msgPrefix) {
+    function triggerRebootAndRedirect(msgPrefix) {
+      fetch(withPin('/api/reboot')).catch(() => {});
       let sec = 7;
       setStatus('ok', `✅ ${msgPrefix} Redirecting in ${sec}s...`);
       const timer = setInterval(() => {
@@ -507,9 +528,13 @@ const char update_html[] PROGMEM = R"rawliteral(<!DOCTYPE html>
         body.append('url', rel.binUrl);
         body.append('tag', rel.tag);
 
-        const res = await fetch('/ota-url', {
+        const pin = getPin();
+        const headers = { 'Content-Type': 'application/x-www-form-urlencoded' };
+        if (pin) headers['X-Pin'] = pin;
+
+        const res = await fetch(withPin('/ota-url'), {
           method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          headers,
           body: body.toString()
         });
         const text = await res.text();
@@ -519,19 +544,18 @@ const char update_html[] PROGMEM = R"rawliteral(<!DOCTYPE html>
           progressFill.style.background = '#4caf50';
           progressPct.innerText = '100%';
           progressLabel.innerText = 'Flash complete!';
-          startCountdownRedirect(`Installed ${rel.tag}! Rebooting...`);
+          triggerRebootAndRedirect(`Installed ${rel.tag}! Rebooting...`);
         } else {
           lockControls(false);
           progressWrap.style.display = 'none';
           setStatus('err', '❌ ' + (text || 'GitHub OTA flash failed.'));
         }
       } catch (e) {
-        // ESP32 often reboots immediately after sending response
         progressFill.style.width = '100%';
         progressFill.style.background = '#4caf50';
         progressPct.innerText = '100%';
         progressLabel.innerText = 'Rebooting device...';
-        startCountdownRedirect(`Flashed ${rel.tag}!`);
+        triggerRebootAndRedirect(`Flashed ${rel.tag}!`);
       }
     }
 
@@ -586,7 +610,9 @@ const char update_html[] PROGMEM = R"rawliteral(<!DOCTYPE html>
       formData.append('update', selectedFile, selectedFile.name);
 
       const xhr = new XMLHttpRequest();
-      xhr.open('POST', '/update', true);
+      xhr.open('POST', withPin('/update'), true);
+      const pin = getPin();
+      if (pin) xhr.setRequestHeader('X-Pin', pin);
 
       xhr.upload.onprogress = (e) => {
         if (e.lengthComputable) {
@@ -601,7 +627,7 @@ const char update_html[] PROGMEM = R"rawliteral(<!DOCTYPE html>
         if (xhr.status === 200 && xhr.responseText.indexOf('Success') !== -1) {
           progressFill.style.background = '#4caf50';
           progressLabel.innerText = 'Flash complete!';
-          startCountdownRedirect('Update Success! Rebooting...');
+          triggerRebootAndRedirect('Update Success! Rebooting...');
         } else {
           lockControls(false);
           setStatus('err', '❌ ' + (xhr.responseText || 'Firmware verification failed.'));

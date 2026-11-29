@@ -35,6 +35,25 @@ uint32_t readAloudSeq = 0;
 int contractionMode = 0;
 byte pendingSymbolPrefix = 0;
 
+String lcdBannerLine0 = "";
+String lcdBannerLine1 = "";
+
+byte wifiIcon[8] = {
+  0b00000,
+  0b01110,
+  0b10001,
+  0b00100,
+  0b01010,
+  0b00000,
+  0b00100,
+  0b00000
+};
+
+bool wifiIconsLoaded = false;
+void restoreWifiGlyph() {
+  wifiIconsLoaded = false;
+}
+
 // Custom 5x8 Pixel Wi-Fi Signal Bitmaps (For Physical LCD Only)
 byte wifiBar1[8] = { 0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00100, 0b00000 }; // 1 Bar
 byte wifiBar2[8] = { 0b00000, 0b00000, 0b00000, 0b01110, 0b00000, 0b00000, 0b00100, 0b00000 }; // 2 Bars
@@ -42,9 +61,24 @@ byte wifiBar3[8] = { 0b00000, 0b11111, 0b00000, 0b01110, 0b00000, 0b00000, 0b001
 byte wifiBar4[8] = { 0b01110, 0b10001, 0b00000, 0b01110, 0b00000, 0b00000, 0b00100, 0b00000 }; // 4 Bars
 byte wifiAP[8]   = { 0b00100, 0b01101, 0b10101, 0b00100, 0b00100, 0b01110, 0b11111, 0b00000 }; // AP Antenna
 
+bool showBrailleLcd = false;
+bool starLongHandled = false;
+
+void buildBrailleGlyph(uint8_t bits, uint8_t glyph[8]) {
+  memset(glyph, 0, 8);
+  if (bits & 0x01) glyph[1] |= 0x08; // Dot 1
+  if (bits & 0x02) glyph[3] |= 0x08; // Dot 2
+  if (bits & 0x04) glyph[5] |= 0x08; // Dot 3
+
+  if (bits & 0x08) glyph[1] |= 0x02; // Dot 4
+  if (bits & 0x10) glyph[3] |= 0x02; // Dot 5
+  if (bits & 0x20) glyph[5] |= 0x02; // Dot 6
+}
+
 // Web Server & Captive Portal DNS
 WebServer server(80);
 DNSServer dnsServer;
+const char* PORTAL_URL = "http://braillify.local/";
 const byte DNS_PORT = 53;
 const IPAddress apIP(192, 168, 4, 1);
 bool autoUpdateOnBoot = true;
@@ -93,7 +127,7 @@ FeedbackMode feedbackMode = SOUND_ONLY;
 bool vibrationEnabled = true;
 bool lastButtonState = HIGH;
 unsigned long lastBeep = 0;
-const unsigned long debounceMillis = 35;
+const unsigned long debounceMillis = 30;
 
 // Storage settings
 const int MAX_CHARS = 1024;
@@ -203,23 +237,24 @@ void otaCompleteTone();
 void recomputeBufferBraille();
 
 unsigned long lcdBannerUntil = 0;
-String lcdBannerLine0 = "";
-String lcdBannerLine1 = "";
 
 volatile bool pendingApConnectBanner = false;
 unsigned long pendingBannerDuration = 2000;
 
-void showLcdBanner(const String& line0, const String& line1, unsigned long durationMs = 2000) {
-  lcdBannerLine0 = line0.substring(0, 16);
-  lcdBannerLine1 = line1.substring(0, 16);
-  while (lcdBannerLine0.length() < 16) lcdBannerLine0 += ' ';
-  while (lcdBannerLine1.length() < 16) lcdBannerLine1 += ' ';
+void showLcdBanner(const String& line0, const String& line1, unsigned long durationMs) {
+  lcdBannerLine0 = line0;
+  lcdBannerLine1 = line1;
+  lcdBannerUntil = millis() + durationMs;
 
   lcd.setCursor(0, 0);
-  lcd.print(lcdBannerLine0);
+  String l0 = line0;
+  while (l0.length() < 16) l0 += ' ';
+  lcd.print(l0.substring(0, 16));
+
   lcd.setCursor(0, 1);
-  lcd.print(lcdBannerLine1);
-  lcdBannerUntil = millis() + durationMs;
+  String l1 = line1;
+  while (l1.length() < 16) l1 += ' ';
+  lcd.print(l1.substring(0, 16));
 }
 
 // Text Selection Helpers
@@ -296,9 +331,9 @@ const SimpleContraction filipinoContractions[] = {
   {"ky", "kay"}, {"at", "at"}, {"na", "na"}, {"pa", "pa"},
   {"ba", "ba"}, {"ko", "ko"}, {"mo", "mo"}, {"ni", "ni"},
   {"si", "si"}, {"ix", "ito"}, {"iy", "iyon"}, {"ny", "niya"},
-  {"sl", "sila"}, {"km", "kami"}, {"ty", "tayo"}, {"ky", "kayo"},
+  {"sl", "sila"}, {"km", "kami"}, {"ty", "tayo"}, {"kyo", "kayo"},
   {"hd", "hindi"}, {"oo", "oo"}, {"bk", "bakit"}, {"pn", "paano"},
-  {"sn", "saan"}, {"kl", "kailan"}, {"sn", "sino"}, {"an", "ano"}
+  {"sn", "saan"}, {"kl", "kailan"}, {"sno", "sino"}, {"an", "ano"}
 };
 const int filipinoContractionCount = sizeof(filipinoContractions) / sizeof(filipinoContractions[0]);
 
@@ -579,15 +614,28 @@ void scrollWindow() {
 }
 
 void updateLCDWifiIcon() {
+  if (showBrailleLcd) {
+    wifiIconsLoaded = false;
+    return;
+  }
+  if (!wifiIconsLoaded) {
+    lcd.createChar(0, wifiBar1);
+    lcd.createChar(1, wifiBar2);
+    lcd.createChar(2, wifiBar3);
+    lcd.createChar(3, wifiBar4);
+    lcd.createChar(4, wifiAP);
+    wifiIconsLoaded = true;
+  }
+
   lcd.setCursor(15, 0);
   if (WiFi.status() == WL_CONNECTED) {
     int rssi = WiFi.RSSI();
-    if (rssi >= -55) lcd.write(3);       // 4 Bars
-    else if (rssi >= -67) lcd.write(2);  // 3 Bars
-    else if (rssi >= -78) lcd.write(1);  // 2 Bars
-    else lcd.write(0);                   // 1 Bar
+    if (rssi >= -55) lcd.write(3);
+    else if (rssi >= -67) lcd.write(2);
+    else if (rssi >= -78) lcd.write(1);
+    else lcd.write(0);
   } else {
-    lcd.write(4);                        // AP Icon
+    lcd.write(4);
   }
 }
 
@@ -749,7 +797,58 @@ void checkBootAutoUpdate() {
 }
 
 void redrawLCDLine() {
-  if (hasSelection()) {
+  lcdBannerLine0 = "";
+  lcdBannerLine1 = "";
+
+  if (showBrailleLcd && !hasSelection()) {
+    // Row 0: 16-char text window
+    lcd.setCursor(0, 0);
+    String topLine = "";
+    for (int i = 0; i < 16; i++) {
+      int idx = windowStart + i;
+      if (idx < (int)fullBuffer.length()) topLine += fullBuffer[idx];
+      else if (idx == cursorPos && brailleBits > 0) topLine += '_';
+      else topLine += ' ';
+    }
+    lcd.print(topLine);
+
+    // Row 1: 6-dot Braille cells (uses CGRAM slots 0..7)
+    lcd.setCursor(0, 1);
+    uint8_t usedBits[8];
+    int slotCount = 0;
+
+    for (int i = 0; i < 16; i++) {
+      int idx = windowStart + i;
+      uint8_t bits = 0;
+
+      if (idx < (int)fullBuffer.length()) bits = fullBufferBraille[idx];
+      else if (idx == cursorPos && brailleBits > 0) bits = brailleBits;
+
+      if (bits == 0) {
+        lcd.setCursor(i, 1);
+        lcd.print(' ');
+        continue;
+      }
+
+      int slot = -1;
+      for (int s = 0; s < slotCount; s++) {
+        if (usedBits[s] == bits) { slot = s; break; }
+      }
+
+      if (slot == -1 && slotCount < 8) {
+        uint8_t glyph[8];
+        buildBrailleGlyph(bits, glyph);
+        slot = slotCount;
+        lcd.createChar(slot, glyph);
+        usedBits[slotCount++] = bits;
+      }
+
+      lcd.setCursor(i, 1);
+      if (slot != -1) lcd.write((uint8_t)slot);
+      else lcd.print((bits & (bits - 1)) ? ':' : '.');
+    }
+    lcd.setCursor(getLcdCursor(), 0);
+  } else if (hasSelection()) {
     int lcdCur = cursorPos - windowStart;
     if (selectStart >= windowStart && selectStart <= cursorPos) lcdCur++;
     if (selectEnd >= windowStart && selectEnd < cursorPos) lcdCur++;
@@ -774,8 +873,9 @@ void redrawLCDLine() {
     if (visible.length() > 16) visible = visible.substring(0, 16);
     lcd.print(visible);
   } else {
+    restoreWifiGlyph();
     updateLCDMode();
-    lcd.setCursor(0,1);
+    lcd.setCursor(0, 1);
     String visible;
     if (fullBuffer.length() <= windowStart) {
       visible = "";
@@ -786,8 +886,7 @@ void redrawLCDLine() {
     }
     lcd.print(visible);
     for (int i = visible.length(); i < 16; i++) lcd.print(' ');
-    int lcdCursor = getLcdCursor();
-    lcd.setCursor(lcdCursor, 1);
+    lcd.setCursor(getLcdCursor(), 1);
   }
 }
 
@@ -867,6 +966,10 @@ void cycleMode() {
 }
 
 void updateLCDMode() {
+  if (showBrailleLcd) {
+    redrawLCDLine();
+    return;
+  }
   lcd.setCursor(0,0);
   switch(currentMode) {
     case AUTO:    lcd.print("Mode: Auto     "); break;
@@ -1388,6 +1491,7 @@ std::vector<WifiCred> knownWifis;
 
 void loadSecurityPreferences() {
   prefs.begin("settings", true);
+  showBrailleLcd = prefs.getBool("brlLcd", false);
   devicePin   = prefs.getString("pin", "");
   secQuestion = prefs.getString("secQ", "");
   secAnswer   = prefs.getString("secA", "");
@@ -1459,18 +1563,20 @@ void handleApiResetPin() {
 }
 
 void handleApiSaveSecurity() {
-  if (server.hasArg("pin") && server.hasArg("secQ") && server.hasArg("secA")) {
-    String p = server.arg("pin");
-    String q = server.arg("secQ");
-    String a = server.arg("secA");
+  loadSecurityPreferences();
+  if (devicePin.length() == 4 && !isAuthorized()) {
+    server.send(401, "application/json", "{\"status\":\"error\",\"msg\":\"Unauthorized\"}");
+    return;
+  }
 
-    if (saveSecurityPreferences(p, q, a)) {
-      server.send(200, "application/json", "{\"status\":\"success\",\"msg\":\"Security settings updated!\"}");
-      showLcdBanner("Security Saved  ", "PIN Updated     ", 1800);
+  if (server.hasArg("pin") && server.hasArg("secQ") && server.hasArg("secA")) {
+    if (saveSecurityPreferences(server.arg("pin"), server.arg("secQ"), server.arg("secA"))) {
+      server.send(200, "application/json", "{\"status\":\"success\",\"msg\":\"Security preferences saved!\"}");
       return;
     }
   }
-  server.send(400, "application/json", "{\"status\":\"error\",\"msg\":\"Invalid configuration parameters\"}");
+
+  server.send(400, "application/json", "{\"status\":\"error\",\"msg\":\"Invalid PIN or security fields\"}");
 }
 
 void handleApiFactoryReset() {
@@ -1623,6 +1729,24 @@ void handleApiCmd() {
       prefs.begin("settings", false);
       prefs.putInt("conMode", contractionMode);
       prefs.end();
+    } else if (act == "set_braille_lcd" || act == "toggle_braille_lcd") {
+      if (act == "set_braille_lcd") {
+        String raw = server.hasArg("v") ? server.arg("v") : server.arg("val");
+        showBrailleLcd = (raw.toInt() == 1);
+      } else {
+        showBrailleLcd = !showBrailleLcd;
+      }
+      prefs.begin("settings", false);
+      prefs.putBool("brlLcd", showBrailleLcd);
+      prefs.end();
+      boundaryTone();
+
+      if (!showBrailleLcd) restoreWifiGlyph();
+      showLcdBanner(
+        showBrailleLcd ? "Braille Pattern " : "Standard View   ",
+        showBrailleLcd ? "LCD Mode: ON    " : "LCD Mode: OFF   ",
+        1000
+      );
     }
   }
   handleApiState();
@@ -1909,17 +2033,17 @@ void sendAppleSuccess() {
 
 void handleAppleCaptive() {
   String ua = server.header("User-Agent");
-  // Reply "Success" only to Apple's background daemon so macOS never pops up or loops CNA
   if (ua.indexOf("CaptiveNetworkSupport") >= 0) {
     sendAppleSuccess();
     return;
   }
-  server.sendHeader("Location", "http://192.168.4.1/", true);
+  server.sendHeader("Location", PORTAL_URL, true);
   server.send(302, "text/plain", "");
 }
 
 void handleCaptivePortal() {
   String host = server.hostHeader();
+  host.toLowerCase();
   String uri = server.uri();
 
   if (uri == "/hotspot-detect.html" || uri == "/library/test/success.html" || host.indexOf("apple.com") >= 0) {
@@ -1927,13 +2051,19 @@ void handleCaptivePortal() {
     return;
   }
 
-  if (host == "192.168.4.1" || host == "braillify.local" || host.indexOf("192.168.4.1") >= 0) {
+  if (host == "braillify.local" || host == "www.braillify.local" ||
+      host == "192.168.4.1" ||
+      host.indexOf("192.168.4.1") >= 0) {
     server.send_P(200, "text/html", index_html);
   } else {
-    // Android & Windows always redirect straight to the Braillify UI
-    server.sendHeader("Location", "http://192.168.4.1/", true);
+    server.sendHeader("Location", PORTAL_URL, true);
     server.send(302, "text/plain", "");
   }
+}
+
+void handleCaptiveRedirect() {
+  server.sendHeader("Location", PORTAL_URL, true);
+  server.send(302, "text/plain", "");
 }
 
 void handleApiSavedWifis() {
@@ -2134,7 +2264,7 @@ void handleApiPower() {
 
 void handleApiReboot() {
   server.send(200, "application/json", "{\"status\":\"ESP32 is rebooting...\"}");
-  showLcdBanner("Braillfy is    ", "Rebooting...", 2000);
+  showLcdBanner("Braillify is   ", "Rebooting...", 2000);
   shutdownTone();
   smartDelay(1000);
   ESP.restart();
@@ -2144,7 +2274,14 @@ void getSystemStateJson(String &jsonOut) {
   jsonOut.reserve(2048);
 
   String line0 = "";
-  if (hasSelection()) {
+  if (showBrailleLcd && !hasSelection()) {
+    for (int i = 0; i < 16; i++) {
+      int idx = windowStart + i;
+      if (idx < (int)fullBuffer.length()) line0 += fullBuffer[idx];
+      else if (idx == cursorPos && brailleBits > 0) line0 += '_';
+      else line0 += ' ';
+    }
+  } else if (hasSelection()) {
     int selLen = selectEnd - selectStart;
     String selSub = fullBuffer.substring(selectStart, selectEnd);
     line0 = "Sel(" + String(selLen) + "):" + selSub;
@@ -2159,7 +2296,6 @@ void getSystemStateJson(String &jsonOut) {
     }
   }
 
-
   String line1 = "";
   if (fullBuffer.length() <= windowStart) {
     line1 = "";
@@ -2173,6 +2309,8 @@ void getSystemStateJson(String &jsonOut) {
   if (lcdBannerUntil > millis()) {
     line0 = lcdBannerLine0;
     line1 = lcdBannerLine1;
+    while (line0.length() < 16) line0 += " ";
+    while (line1.length() < 16) line1 += " ";
   }
 
   String preview = brailleToChar(brailleBits, false);
@@ -2209,6 +2347,7 @@ void getSystemStateJson(String &jsonOut) {
   jsonOut += "\"bits\":" + String(brailleBits) + ",";
   jsonOut += "\"mode\":" + String((int)currentMode) + ",";
   jsonOut += "\"cursor\":" + String(cursorPos) + ",";
+  jsonOut += "\"windowStart\":" + String(windowStart) + ",";
   jsonOut += "\"selStart\":" + String(selectStart) + ",";
   jsonOut += "\"selEnd\":" + String(selectEnd) + ",";
   jsonOut += "\"ttsMode\":" + String(ttsMode) + ",";
@@ -2225,8 +2364,21 @@ void getSystemStateJson(String &jsonOut) {
   jsonOut += "\"volume\":" + String(reportedVolume) + ",";
   jsonOut += "\"feedbackMode\":" + String((int)feedbackMode) + ",";
   jsonOut += "\"autoUpdate\":" + String(autoUpdateOnBoot ? "true" : "false") + ",";
+  jsonOut += "\"showBrailleLcd\":" + String(showBrailleLcd ? "true" : "false") + ",";
   jsonOut += "\"readAloudSeq\":" + String(readAloudSeq);
   jsonOut += "}";
+}
+
+bool isAuthorized() {
+  // No PIN configured -> allow access
+  if (devicePin.length() != 4) return true;
+
+  // Check query/form parameter "pin"
+  if (server.hasArg("pin") && server.arg("pin") == devicePin) {
+    return true;
+  }
+
+  return false;
 }
 
 void handleApiState() {
@@ -2343,11 +2495,13 @@ void updateFirmwareFromGitHub(const String& binUrl) {
   httpUpdate.rebootOnUpdate(false);
 
   httpUpdate.onProgress([](int current, int total) {
-    int percentage = (current * 100) / total;
-    lcd.setCursor(0, 1);
-    lcd.print(" Progress: ");
-    lcd.print(percentage);
-    lcd.print("%   ");
+    if (total > 0) {
+      int percentage = (current * 100) / total;
+      lcd.setCursor(0, 1);
+      lcd.print(" Progress: ");
+      lcd.print(percentage);
+      lcd.print("%   ");
+    }
   });
 
   String targetPayloadUrl = (binUrl.length() > 0) ? binUrl : "https://github.com/Cadlaxa/Braillify/releases/latest/download/firmware.bin";
@@ -2423,7 +2577,7 @@ void setup() {
   digitalWrite(vibroPin, LOW);
   Wire.setPins(I2C_SDA_PIN, I2C_SCL_PIN);
   Wire.begin();
-  Wire.setClock(50000);
+  Wire.setClock(400000);
   
   for (byte addr = 1; addr < 127; addr++) {
     Wire.beginTransmission(addr);
@@ -2475,37 +2629,36 @@ void setup() {
   });
 
   dnsServer.setErrorReplyCode(DNSReplyCode::NoError);
-  dnsServer.start(DNS_PORT, "*", apIP);
+  dnsServer.start(53, "*", WiFi.softAPIP());
 
   autoConnectWifi();
-  const char* headerKeys[] = {"User-Agent"};
-  server.collectHeaders(headerKeys, 1);
 
   server.on("/", handleCaptivePortal);
   server.on("/api/state", handleApiState);
-  server.on("/api/key", handleApiKey);
-  server.on("/api/setcursor", handleApiSetCursor);
-  server.on("/api/scan", handleApiScan);
-  server.on("/api/wifi/saved", handleApiSavedWifis);
-  server.on("/api/wifi/forget", handleApiForgetWifi);
-  server.on("/api/connect", handleApiConnect);
-  server.on("/api/settext", handleApiSetText);
-  server.on("/api/settings", handleApiSettings);
-  server.on("/api/power", handleApiPower);
-  server.on("/api/reboot", handleApiReboot);
-  server.on("/api/finish_setup", handleApiFinishSetup);
-
   server.on("/api/verify_pin", handleApiVerifyPin);
   server.on("/api/get_sec_question", handleApiGetSecQuestion);
   server.on("/api/reset_pin", handleApiResetPin);
   server.on("/api/save_security", handleApiSaveSecurity);
   server.on("/api/factory_reset", handleApiFactoryReset);
 
-  server.on("/api/insert", handleApiInsert);
-  server.on("/api/cmd", handleApiCmd);
-  server.on("/api/slot", handleApiSlot);
-  server.on("/api/cell", handleApiCell);
+  // Protected control & configuration endpoints
+  server.on("/api/key", []() { if (!isAuthorized()) return server.send(401, "application/json", "{\"error\":\"Unauthorized\"}"); handleApiKey(); });
+  server.on("/api/setcursor", []() { if (!isAuthorized()) return server.send(401, "application/json", "{\"error\":\"Unauthorized\"}"); handleApiSetCursor(); });
+  server.on("/api/scan", []() { if (!isAuthorized()) return server.send(401, "application/json", "{\"error\":\"Unauthorized\"}"); handleApiScan(); });
+  server.on("/api/wifi/saved", []() { if (!isAuthorized()) return server.send(401, "application/json", "{\"error\":\"Unauthorized\"}"); handleApiSavedWifis(); });
+  server.on("/api/wifi/forget", []() { if (!isAuthorized()) return server.send(401, "application/json", "{\"error\":\"Unauthorized\"}"); handleApiForgetWifi(); });
+  server.on("/api/connect", []() { if (!isAuthorized()) return server.send(401, "application/json", "{\"error\":\"Unauthorized\"}"); handleApiConnect(); });
+  server.on("/api/settext", []() { if (!isAuthorized()) return server.send(401, "application/json", "{\"error\":\"Unauthorized\"}"); handleApiSetText(); });
+  server.on("/api/settings", []() { if (!isAuthorized()) return server.send(401, "application/json", "{\"error\":\"Unauthorized\"}"); handleApiSettings(); });
+  server.on("/api/power", []() { if (!isAuthorized()) return server.send(401, "application/json", "{\"error\":\"Unauthorized\"}"); handleApiPower(); });
+  server.on("/api/reboot", []() { if (!isAuthorized()) return server.send(401, "application/json", "{\"error\":\"Unauthorized\"}"); handleApiReboot(); });
+  server.on("/api/finish_setup", []() { if (!isAuthorized()) return server.send(401, "application/json", "{\"error\":\"Unauthorized\"}"); handleApiFinishSetup(); });
+  server.on("/api/insert", []() { if (!isAuthorized()) return server.send(401, "application/json", "{\"error\":\"Unauthorized\"}"); handleApiInsert(); });
+  server.on("/api/cmd", []() { if (!isAuthorized()) return server.send(401, "application/json", "{\"error\":\"Unauthorized\"}"); handleApiCmd(); });
+  server.on("/api/slot", []() { if (!isAuthorized()) return server.send(401, "application/json", "{\"error\":\"Unauthorized\"}"); handleApiSlot(); });
+  server.on("/api/cell", []() { if (!isAuthorized()) return server.send(401, "application/json", "{\"error\":\"Unauthorized\"}"); handleApiCell(); });
 
+  // Captive portal & static assets (single registration each)
   server.on("/hotspot-detect.html", handleAppleCaptive);
   server.on("/library/test/success.html", handleAppleCaptive);
   server.on("/generate_204", handleCaptivePortal);
@@ -2519,11 +2672,40 @@ void setup() {
   server.on("/braillify-icon.png", HTTP_GET, []() {
     server.send_P(200, "image/png", (const char*)BRAILLIFY_ICON, BRAILLIFY_ICON_LEN);
   });
-  
+
+  // Android, iOS, and Windows captive portal detection endpoints
+  server.on("/generate_204", handleCaptiveRedirect);        // Android
+  server.on("/gen_204", handleCaptiveRedirect);             // Android
+  server.on("/hotspot-detect.html", handleCaptiveRedirect); // Apple iOS / macOS
+  server.on("/canonical.html", handleCaptiveRedirect);      // Firefox
+  server.on("/connecttest.txt", handleCaptiveRedirect);     // Windows
+  server.on("/ncsi.txt", handleCaptiveRedirect);            // Windows
+  server.on("/redirect", handleCaptiveRedirect);            // Windows
+
+  // Redirect raw IP visits (192.168.4.1) to http://braillify.local/
+  server.on("/", HTTP_GET, []() {
+    server.send_P(200, "text/html", index_html);
+  });
+
+  server.on("/generate_204", HTTP_GET, []() {
+    server.send_P(200, "text/html", index_html);
+  });
+
+  server.on("/hotspot-detect.html", HTTP_GET, []() {
+    server.send_P(200, "text/html", index_html);
+  });
+
+  server.onNotFound([]() {
+    server.send_P(200, "text/html", index_html);
+  });
+
   server.on("/api/ota_update", HTTP_GET, []() {
+    if (!isAuthorized()) {
+      server.send(401, "application/json", "{\"error\":\"Unauthorized\"}");
+      return;
+    }
     String defaultUrl = "https://github.com/Cadlaxa/Braillify/releases/latest/download/firmware.bin";
     String targetUrl = server.hasArg("url") ? server.arg("url") : defaultUrl;
-    
     server.send(200, "application/json", "{\"status\":\"OTA Update Started! Watch ESP32 LCD display.\"}");
     updateFirmwareFromGitHub(targetUrl);
   });
@@ -2533,10 +2715,26 @@ void setup() {
     page.replace("%VERSION%", FIRMWARE_VERSION);
     server.send(200, "text/html", page);
   });
-
+  
   server.on("/ota-url", HTTP_POST, []() {
+    if (!isAuthorized()) {
+      server.send(401, "text/plain", "Unauthorized: Invalid or missing PIN.");
+      return;
+    }
+
     if (!server.hasArg("url") || server.arg("url").length() == 0) {
       server.send(400, "text/plain", "Missing firmware URL.");
+      return;
+    }
+
+    String binUrl = server.arg("url");
+    binUrl.trim();
+    bool isAllowedHost =
+      binUrl.startsWith("https://github.com/") ||
+      binUrl.startsWith("https://objects.githubusercontent.com/");
+
+    if (!isAllowedHost) {
+      server.send(403, "text/plain", "OTA URL must be hosted on github.com.");
       return;
     }
 
@@ -2545,7 +2743,6 @@ void setup() {
       return;
     }
 
-    String binUrl = server.arg("url");
     String tag = server.hasArg("tag") ? server.arg("tag") : "OTA";
 
     lcd.clear();
@@ -2623,11 +2820,16 @@ void setup() {
   });
 
   server.on("/update", HTTP_POST, []() {
+    if (!isAuthorized()) {
+      server.send(401, "text/plain", "Unauthorized: Invalid or missing PIN.");
+      return;
+    }
     server.sendHeader("Connection", "close");
     server.send(200, "text/plain", (Update.hasError()) ? "Update Failed! Check partition scheme or binary file." : "Update Success! Rebooting...");
     smartDelay(1000);
     ESP.restart();
   }, []() {
+    if (!isAuthorized()) return;
     HTTPUpload& upload = server.upload();
     if (upload.status == UPLOAD_FILE_START) {
       Serial.printf("Update Firmware: %s\n", upload.filename.c_str());
@@ -2653,6 +2855,8 @@ void setup() {
   });
 
   server.onNotFound(handleCaptivePortal);
+  const char* headerKeys[] = { "X-Pin", "User-Agent" };
+  server.collectHeaders(headerKeys, 2);
   server.begin();
 
   if (MDNS.begin("braillify")) {
@@ -2687,6 +2891,7 @@ void smartDelay(unsigned long ms) {
     dnsServer.processNextRequest();
     server.handleClient();
     if (soundActive && millis() - soundStart >= soundDuration) {
+      ledcWriteTone(0, 0);
       ledcWrite(0, 0);
       soundActive = false;
     }
@@ -2877,8 +3082,10 @@ void loop() {
   static unsigned long lastIconRefresh = 0;
   if (millis() - lastIconRefresh >= 3000) {
     lastIconRefresh = millis();
-    updateLCDWifiIcon();
-    lcd.setCursor(getLcdCursor(), 1);
+    if (!showBrailleLcd && lcdBannerUntil == 0) {
+      updateLCDWifiIcon();
+      lcd.setCursor(getLcdCursor(), 1);
+    }
   }
 
   char key = getHeldKey();  
@@ -2906,9 +3113,10 @@ void loop() {
           keyPressTime = now;
           nextRepeatTime = now + holdDelay;
           key4LongHandled = false;
+          starLongHandled = false;
 
-          // Defer '4' until release (short press) or holdDelay (long press)
-          if (key != '4') {
+          // Defer '4' and '*' until release (short press) or holdDelay (long press)
+          if (key != '4' && key != '*') {
               handleKeyPress(key);
           }
 
@@ -2916,6 +3124,20 @@ void loop() {
       } else if (key == '4' && !key4LongHandled && (now - keyPressTime >= holdDelay)) {
           key4LongHandled = true;
           readBufferAloud();
+      } else if (key == '*' && !starLongHandled && (now - keyPressTime >= holdDelay)) {
+          starLongHandled = true;
+          showBrailleLcd = !showBrailleLcd;
+
+          prefs.begin("settings", false);
+          prefs.putBool("brlLcd", showBrailleLcd);
+          prefs.end();
+
+          boundaryTone();
+          showLcdBanner(
+            showBrailleLcd ? "Braille Pattern " : "Standard View   ",
+            showBrailleLcd ? "LCD Mode: ON    " : "LCD Mode: OFF   ",
+            1000
+          );
       } else if (now >= nextRepeatTime) {
           if (key == '0' || key == 'D' || key == '7' || key == 'C') {
               handleKeyPress(key);
@@ -2925,9 +3147,12 @@ void loop() {
   } else {
       if (lastKey == '4' && !key4LongHandled) {
           handleKeyPress('4');
+      } else if (lastKey == '*' && !starLongHandled) {
+          handleKeyPress('*');
       }
       lastKey = NO_KEY;
       key4LongHandled = false;
+      starLongHandled = false;
   }
 }
 
@@ -3044,5 +3269,9 @@ void handleKeyPress(char key) {
 
         default: break;
     }
-    lcd.setCursor(getLcdCursor(), 1);
+    if (showBrailleLcd && lcdBannerUntil == 0) {
+      lcd.setCursor(getLcdCursor(), 0);
+    } else {
+      lcd.setCursor(getLcdCursor(), 1);
+    }
 }

@@ -184,6 +184,18 @@
     .action-btn:active { transform: translate(1px, 1px); box-shadow: 0px 0px 0px var(--border); }
     .action-btn svg { width: 14px; height: 14px; fill: currentColor; }
 
+    #lcd-line0, #lcd-line1 {
+      display: grid;
+      grid-template-columns: repeat(16, 1.15ch);
+      letter-spacing: 0;
+      white-space: pre;
+    }
+    #lcd-line0 span, #lcd-line1 span {
+      display: inline-block;
+      text-align: center;
+      width: 1.15ch;
+    }
+
     /* RESIZABLE VIEWER SHELL + NATIVE SCROLL + CARET HANDLES */
     .full-text-section {
       flex: 1 0 auto;
@@ -1075,12 +1087,12 @@
         <div class="modal-title">✨ Keypad Quick Guide</div>
       </div>
       <div class="key-guide-grid">
-        <div class="key-guide-item"><span class="key-guide-badge">#</span> Confirm Cell</div>
-        <div class="key-guide-item"><span class="key-guide-badge">0</span> Space Character</div>
-        <div class="key-guide-item"><span class="key-guide-badge">*</span> Switch Mode</div>
-        <div class="key-guide-item"><span class="key-guide-badge">1</span> Undo Typing</div>
-        <div class="key-guide-item"><span class="key-guide-badge">A</span> Save to Memory</div>
-        <div class="key-guide-item"><span class="key-guide-badge">B</span> Load Memory</div>
+        <div class="key-guide-item"><span class="key-guide-badge">↩</span> Confirm Cell</div>
+        <div class="key-guide-item"><span class="key-guide-badge">⍽</span> Space Character</div>
+        <div class="key-guide-item"><span class="key-guide-badge">★</span> Switch Mode</div>
+        <div class="key-guide-item"><span class="key-guide-badge">↺</span> Undo Typing</div>
+        <div class="key-guide-item"><span class="key-guide-badge">S</span> Save to Memory</div>
+        <div class="key-guide-item"><span class="key-guide-badge">L</span> Load Memory</div>
       </div>
       <div class="wizard-nav">
         <button class="wizard-btn secondary" onclick="prevWizardStep(5)">← Back</button>
@@ -1190,6 +1202,18 @@
           <span id="volume-val-label">100%</span>
         </div>
         <input type="range" id="volume-slider" min="0" max="100" value="100" class="setting-slider" onchange="setVolume(this.value)" oninput="document.getElementById('volume-val-label').innerText = (this.value > 0 ? this.value + '%' : 'MUTED (0%)')">
+      </div>
+
+      <div class="setting-group" style="background: var(--bg); border: 2px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-top: 14px; margin-bottom: 4px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
+          <div>
+            <div style="font-size: 0.85rem; font-weight: 800; color: var(--text);">⠿ LCD Braille Pattern Mode</div>
+            <div style="font-size: 0.72rem; font-weight: 600; color: #57606a; margin-top: 2px;">
+              Show text on Row 1 and 6-dot cells on Row 2 (or hold <strong>*</strong>)
+            </div>
+          </div>
+          <input type="checkbox" id="brailleLcdModeToggle" onchange="setBrailleLcdMode(this.checked)" style="width: 22px; height: 22px; accent-color: var(--orange-dark); cursor: pointer; flex-shrink: 0;">
+        </div>
       </div>
     </div>
 
@@ -1367,6 +1391,8 @@
 </div>
 
 <script>
+let sessionPin = sessionStorage.getItem('braillify_pin') || "";
+let isAuthenticated = false;
 let currentBits = 0;
 let currentFullText = "";
 let currentCursorPos = 0;
@@ -1377,6 +1403,7 @@ let currentContractionMode = 0;
 let activeDeckPage = 0;
 let selectedSlot = 1;
 let lastUtteranceText = "";
+let currentShowBrailleLcd = false;
 
 let isSelecting = false;
 let selectionAnchor = -1;
@@ -1397,6 +1424,18 @@ let hasSetupWizardPrompted = false;
 
 let holdTimer = null;
 let repeatInterval = null;
+
+function withPin(url) {
+  if (!sessionPin) return url;
+  const sep = url.includes("?") ? "&" : "?";
+  return `${url}${sep}pin=${encodeURIComponent(sessionPin)}`;
+}
+
+function setLcdRowCells(elId, str) {
+  const el = document.getElementById(elId);
+  const chars = Array.from((str || '').padEnd(16, ' ').slice(0, 16));
+  el.innerHTML = chars.map(ch => `<span>${ch === ' ' ? '&nbsp;' : ch}</span>`).join('');
+}
 
 /* ---------- LOCK TOUCHSCREEN ZOOM ---------- */
 document.addEventListener('gesturestart', function (e) {
@@ -1467,6 +1506,118 @@ function setActiveDeckUI(idx, announce = false) {
 })();
 
 /* ---------- DECK COMMANDS & SHORTFORMS ---------- */
+let starHoldTriggered = false;
+let starHoldPending = false;
+
+let localBanner0 = '';
+let localBanner1 = '';
+let localBannerUntil = 0;
+
+function showLocalLcdBanner(line0, line1, durationMs = 1000) {
+  localBanner0 = (line0 || '').padEnd(16, ' ').slice(0, 16);
+  localBanner1 = (line1 || '').padEnd(16, ' ').slice(0, 16);
+  localBannerUntil = Date.now() + durationMs;
+
+  const l0 = document.getElementById('lcd-line0');
+  const l1 = document.getElementById('lcd-line1');
+  if (l0) l0.innerText = localBanner0;
+  if (l1) l1.innerText = localBanner1;
+}
+
+function renderVirtualLcd(d) {
+  if (!d) return;
+
+  const row0Text = (d.lcd0 || "").padEnd(16, " ").slice(0, 16);
+  const cursorPos = Number.isInteger(d.cursor) ? d.cursor : 0;
+
+  const winStart = Number.isInteger(d.windowStart)
+    ? d.windowStart
+    : Math.max(0, cursorPos - 15);
+
+  const l0 = document.getElementById('lcd-line0');
+  const l1 = document.getElementById('lcd-line1');
+  if (!l0 || !l1) return;
+
+  // 1. Instant local banner when toggled/held from the website
+  if (Date.now() < localBannerUntil) {
+    l0.innerText = localBanner0;
+    l1.innerText = localBanner1;
+    return;
+  }
+
+  const raw0 = d.lcd0 || '';
+  const raw1 = d.lcd1 || '';
+  l0.innerText = raw0;
+
+  // 2. Detect active ESP32 banner or text selection (show both lines from ESP32 as-is)
+  const isSelection = (d.selStart !== undefined && d.selEnd !== undefined && d.selStart !== d.selEnd);
+  const isEspBanner = !isSelection && d.showBrailleLcd && (d.bits || 0) === 0 && raw0 !== raw1;
+
+  if (d.showBrailleLcd && !isSelection && !isEspBanner && Array.isArray(d.brailleArray)) {
+    const text = d.fullText || '';
+    const cursor = d.cursor || 0;
+    const len = text.length;
+    const winStart = Math.max(0, Math.min(cursor - 15, Math.max(0, len - 15)));
+
+    let brailleRow = '';
+    for (let i = 0; i < 16; i++) {
+      const idx = winStart + i;
+      if (idx < len) {
+        const b = d.brailleArray[idx] || 0;
+        brailleRow += b > 0 ? String.fromCharCode(0x2800 + b) : '\u2800';
+      } else if (idx === cursor && (d.bits || 0) > 0) {
+        brailleRow += String.fromCharCode(0x2800 + d.bits);
+      } else {
+        brailleRow += '\u2800';
+      }
+    }
+    l1.innerText = brailleRow;
+  } else {
+    l1.innerText = raw1;
+  }
+}
+
+function setBrailleLcdMode(enabled) {
+  currentShowBrailleLcd = Boolean(enabled);
+  const el = document.getElementById('brailleLcdModeToggle');
+  if (el) el.checked = currentShowBrailleLcd;
+
+  showLocalLcdBanner('Braille Pattern ', currentShowBrailleLcd ? 'LCD Mode: ON    ' : 'LCD Mode: OFF   ', 1000);
+  sendCmd('set_braille_lcd', currentShowBrailleLcd ? 1 : 0);
+}
+
+function startKeyHold(k) {
+  if (k === '*') {
+    starHoldPending = true;
+    starHoldTriggered = false;
+    holdTimer = setTimeout(() => {
+      holdTimer = null;
+      starHoldTriggered = true;
+      starHoldPending = false;
+      sendCmd('toggle_braille_lcd');
+      if (navigator.vibrate) { try { navigator.vibrate(35); } catch (e) {} }
+    }, 750);
+    return;
+  }
+
+  sendKey(k);
+  if (['0', 'D', '7', 'C'].includes(k)) {
+    holdTimer = setTimeout(() => { repeatInterval = setInterval(() => sendKey(k), 120); }, 600);
+  }
+}
+
+function stopKeyHold() {
+  if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+  if (repeatInterval) { clearInterval(repeatInterval); repeatInterval = null; }
+  if (starHoldPending) {
+    starHoldPending = false;
+    if (!starHoldTriggered) {
+      sendKey('*');
+    }
+    starHoldTriggered = false;
+  }
+}
+
 function confirmClearAll() {
   if (!currentFullText) return;
   sendCmd('clear');
@@ -1484,9 +1635,17 @@ async function pasteFromClipboard() {
     text = prompt("Paste or enter text to insert:") || "";
   }
   if (text.trim().length > 0) {
-    fetch('/api/insert?text=' + encodeURIComponent(text))
-      .then(r => r.json())
-      .then(d => updateState(d));
+    fetch(withPin('/api/insert?text=' + encodeURIComponent(text)))
+      .then(r => {
+        if (r.status === 401) {
+          // Optional: trigger PIN lock screen if unauthorized
+          if (typeof showPinModal === 'function') showPinModal();
+          throw new Error('Unauthorized');
+        }
+        return r.json();
+      })
+      .then(d => updateState(d))
+      .catch(err => console.error('Insert failed:', err));
   }
 }
 
@@ -1495,7 +1654,7 @@ function pushQwertyText() {
   if (!inp || !inp.value) return;
   const val = inp.value;
   inp.value = '';
-  fetch('/api/insert?text=' + encodeURIComponent(val))
+  fetch(withPin('/api/insert?text=' + encodeURIComponent(val)))
     .then(r => r.json())
     .then(d => updateState(d));
 }
@@ -1530,7 +1689,7 @@ function updateContractionBadge(mode) {
 function insertShortform(word) {
   const needsLeadingSpace = (currentFullText.length > 0 && currentCursorPos > 0 && currentFullText[currentCursorPos - 1] !== ' ');
   const payload = (needsLeadingSpace ? " " : "") + word + " ";
-  fetch('/api/insert?text=' + encodeURIComponent(payload))
+  fetch(withPin('/api/insert?text=' + encodeURIComponent(payload)))
     .then(r => r.json())
     .then(d => {
       updateState(d);
@@ -1647,11 +1806,11 @@ const cheatSheetItems = [
   { abbr: "si", word: "si", lang: "FIL" }, { abbr: "ix", word: "ito", lang: "FIL" },
   { abbr: "iy", word: "iyon", lang: "FIL" }, { abbr: "ny", word: "niya", lang: "FIL" },
   { abbr: "sl", word: "sila", lang: "FIL" }, { abbr: "km", word: "kami", lang: "FIL" },
-  { abbr: "ty", word: "tayo", lang: "FIL" }, { abbr: "ky", word: "kayo", lang: "FIL" },
+  { abbr: "ty", word: "tayo", lang: "FIL" }, { abbr: "kyo", word: "kayo", lang: "FIL" },
   { abbr: "hd", word: "hindi", lang: "FIL" }, { abbr: "oo", word: "oo", lang: "FIL" },
   { abbr: "bk", word: "bakit", lang: "FIL" }, { abbr: "pn", word: "paano", lang: "FIL" },
   { abbr: "sn", word: "saan", lang: "FIL" }, { abbr: "kl", word: "kailan", lang: "FIL" },
-  { abbr: "sn", word: "sino", lang: "FIL" }, { abbr: "an", word: "ano", lang: "FIL" }
+  { abbr: "sno", word: "sino", lang: "FIL" }, { abbr: "an", word: "ano", lang: "FIL" }
 ];
 
 function openUebCheatModal() {
@@ -1714,7 +1873,7 @@ document.querySelectorAll('button').forEach((btn) => {
 });
 
 function slotAction(op) {
-  fetch(`/api/slot?op=${op}&slot=${selectedSlot}`)
+  fetch(withPin(`/api/slot?op=${op}&slot=${selectedSlot}`))
     .then(r => r.json())
     .then(d => updateState(d));
 }
@@ -1801,10 +1960,12 @@ let currentVolume = 100;
   const ua = navigator.userAgent || '';
   const isAndroid = /Android/i.test(ua);
   const isWebView = /wv|Android.*Version\/[0-9]\.[0-9]|FBAN|FBAV/i.test(ua);
+  const portalHost = 'braillify.local';
 
   if (isAndroid && (isWebView || !window.speechSynthesis)) {
-    const targetUrl = window.location.host || '192.168.4.1';
-    window.location.href = 'intent://' + targetUrl + '/#Intent;scheme=http;action=android.intent.action.VIEW;end;';
+    window.location.href = 'intent://' + portalHost + '/#Intent;scheme=http;action=android.intent.action.VIEW;end;';
+  } else if (window.location.hostname === '192.168.4.1') {
+    window.location.replace('http://' + portalHost + '/');
   }
 })();
 
@@ -1874,7 +2035,7 @@ function updateSecurityConfigFromSettings() {
     return;
   }
 
-  fetch(`/api/save_security?pin=${encodeURIComponent(pin)}&secQ=${encodeURIComponent(q)}&secA=${encodeURIComponent(a)}`)
+  fetch(withPin(`/api/save_security?pin=${encodeURIComponent(pin)}&secQ=${encodeURIComponent(q)}&secA=${encodeURIComponent(a)}`))
     .then(r => r.json())
     .then(d => {
       alert('✅ ' + (d.msg || 'Security configuration saved to Preferences!'));
@@ -1885,10 +2046,9 @@ function updateSecurityConfigFromSettings() {
     .catch(() => alert('❌ Failed to update security preferences.'));
 }
 
-let isAuthenticated = false;
-
 function syncPinLockState(hasPin) {
-  const isAuthed = sessionStorage.getItem('braillify_authed') === 'true';
+  sessionPin = sessionStorage.getItem('braillify_pin') || "";
+  const isAuthed = sessionStorage.getItem('braillify_authed') === 'true' && (!hasPin || sessionPin.length === 4);
   const lockModal = document.getElementById('pin-lock-modal');
 
   if (!hasPin || isAuthed) {
@@ -1978,6 +2138,8 @@ function submitPinAuth() {
       return r.json();
     })
     .then(data => {
+      sessionPin = fullPin;
+      sessionStorage.setItem('braillify_pin', fullPin); // use newPin in submitForgotPinReset
       sessionStorage.setItem('braillify_authed', 'true');
       isAuthenticated = true;
       const lockModal = document.getElementById('pin-lock-modal');
@@ -2027,6 +2189,8 @@ function submitForgotPinReset() {
       return r.json();
     })
     .then(d => {
+      sessionPin = newPin;
+      sessionStorage.setItem('braillify_pin', newPin);
       sessionStorage.setItem('braillify_authed', 'true');
       isAuthenticated = true;
       document.getElementById('pin-lock-modal').classList.remove('active');
@@ -2065,7 +2229,7 @@ function connectWifiFromWizard() {
 }
 
 function finishWizardSetup() {
-  fetch('/api/finish_setup')
+  fetch(withPin('/api/finish_setup'))
     .then(r => r.json())
     .then(() => {
       closeWizardModal();
@@ -2184,7 +2348,7 @@ function loadSavedWifis() {
   const listEl = document.getElementById('saved-wifi-list');
   if (!listEl) return;
 
-  fetch('/api/wifi/saved')
+  fetch(withPin('/api/wifi/saved'))
     .then(async res => {
       if (!res.ok) throw new Error('HTTP Status ' + res.status);
       return res.json();
@@ -2195,19 +2359,45 @@ function loadSavedWifis() {
         listEl.innerHTML = '<div class="wifi-item" style="justify-content:center;color:#57606a;">No saved networks</div>';
         return;
       }
+
       networks.forEach(net => {
         const item = document.createElement('div');
         item.className = 'wifi-item';
-        const divHtml = `
-          <div style="flex:1; cursor:pointer;" onclick="connectSavedWifi('${net.ssid}', '${net.pass}')">
-            <span style="font-weight:800;">${net.ssid}</span>
-          </div>
-          <div style="display:flex; gap:4px;" onclick="event.stopPropagation()">
-            <button class="action-btn" style="padding:2px 6px; font-size:0.7rem;" onclick="editSavedWifi('${net.ssid}', '${net.pass}')">✏️ Edit</button>
-            <button class="action-btn" style="padding:2px 6px; font-size:0.7rem; background:#ffebee; color:#c62828;" onclick="forgetWifi('${net.ssid}')">🗑️ Forget</button>
-          </div>
-        `;
-        item.innerHTML = divHtml;
+
+        // Clickable SSID area
+        const ssidWrap = document.createElement('div');
+        ssidWrap.style.cssText = 'flex:1; cursor:pointer;';
+        ssidWrap.addEventListener('click', () => connectSavedWifi(net.ssid, net.pass));
+
+        const ssidLabel = document.createElement('span');
+        ssidLabel.style.fontWeight = '800';
+        ssidLabel.textContent = net.ssid;
+        ssidWrap.appendChild(ssidLabel);
+
+        // Action buttons container
+        const btnWrap = document.createElement('div');
+        btnWrap.style.cssText = 'display:flex; gap:4px;';
+        btnWrap.addEventListener('click', e => e.stopPropagation());
+
+        const editBtn = document.createElement('button');
+        editBtn.type = 'button';
+        editBtn.className = 'action-btn';
+        editBtn.style.cssText = 'padding:2px 6px; font-size:0.7rem;';
+        editBtn.textContent = '✏️ Edit';
+        editBtn.addEventListener('click', () => editSavedWifi(net.ssid, net.pass));
+
+        const forgetBtn = document.createElement('button');
+        forgetBtn.type = 'button';
+        forgetBtn.className = 'action-btn';
+        forgetBtn.style.cssText = 'padding:2px 6px; font-size:0.7rem; background:#ffebee; color:#c62828;';
+        forgetBtn.textContent = '🗑️ Forget';
+        forgetBtn.addEventListener('click', () => forgetWifi(net.ssid));
+
+        btnWrap.appendChild(editBtn);
+        btnWrap.appendChild(forgetBtn);
+
+        item.appendChild(ssidWrap);
+        item.appendChild(btnWrap);
         listEl.appendChild(item);
       });
     })
@@ -2229,7 +2419,7 @@ function editSavedWifi(ssid, pass) {
 
 function forgetWifi(ssid) {
   if (confirm(`Forget saved network "${ssid}"?`)) {
-    fetch('/api/wifi/forget?ssid=' + encodeURIComponent(ssid))
+    fetch(withPin('/api/wifi/forget?ssid=' + encodeURIComponent(ssid)))
       .then(r => r.json())
       .then(() => loadSavedWifis());
   }
@@ -2276,21 +2466,21 @@ function closeSettingsModal(){
 
 function setBrightness(val) {
   currentBrightness = parseInt(val);
-  fetch('/api/settings?brightness=' + val)
+  fetch(withPin('/api/settings?brightness=' + val))
     .then(r => r.json())
     .then(d => updateState(d));
 }
 
 function setVolume(val) {
   currentVolume = parseInt(val);
-  fetch('/api/settings?volume=' + val)
+  fetch(withPin('/api/settings?volume=' + val))
     .then(r => r.json())
     .then(d => updateState(d));
 }
 
 function setTtsMode(val) {
   currentTtsMode = parseInt(val);
-  fetch('/api/settings?ttsMode=' + val)
+  fetch(withPin('/api/settings?ttsMode=' + val))
     .then(r => r.json())
     .then(d => updateState(d));
 }
@@ -2298,7 +2488,7 @@ function setTtsMode(val) {
 let currentAutoUpdate = false;
 function setAutoUpdate(enabled) {
   currentAutoUpdate = Boolean(enabled);
-  fetch('/api/settings?autoUpdate=' + (currentAutoUpdate ? 1 : 0))
+  fetch(withPin('/api/settings?autoUpdate=' + (currentAutoUpdate ? 1 : 0)))
     .then(r => r.json())
     .then(d => updateState(d));
 }
@@ -2352,14 +2542,14 @@ function openNativeGallery() {
 }
 
 function setPowerState(state) {
-  fetch('/api/power?state=' + state)
+  fetch(withPin('/api/power?state=' + state))
     .then(r => r.json())
     .then(d => updateState(d));
 }
 
 function rebootEsp32() {
   if (confirm("Reboot the ESP32 device now?")) {
-    fetch('/api/reboot')
+    fetch(withPin('/api/reboot'))
       .then(r => r.json())
       .then(d => alert(d.status || "Rebooting ESP32..."))
       .catch(() => alert("Reboot command sent."));
@@ -2400,7 +2590,7 @@ async function runCloudOCR(base64DataUrl) {
 
         if (updatedText.length > 120) updatedText = updatedText.substring(0, 120);
 
-        fetch(`/api/settext?text=${encodeURIComponent(updatedText)}`)
+        fetch(withPin(`/api/settext?text=${encodeURIComponent(updatedText)}`))
           .then(r => r.json())
           .then(d => {
             updateState(d);
@@ -2446,7 +2636,7 @@ function scanWifiNetworks(){
   if (listEl) listEl.innerHTML = loadingHtml;
   if (wizardListEl) wizardListEl.innerHTML = loadingHtml;
 
-  fetch('/api/scan')
+  fetch(withPin('/api/scan'))
     .then(r => r.json())
     .then(networks => {
       const render = (target) => {
@@ -2488,7 +2678,7 @@ function connectWifi(){
   const label = document.getElementById('wifi-status-label');
   label.innerText = 'Connecting to ' + ssid + '...';
 
-  fetch(`/api/connect?ssid=${encodeURIComponent(ssid)}&pass=${encodeURIComponent(pass)}`)
+  fetch(withPin(`/api/connect?ssid=${encodeURIComponent(ssid)}&pass=${encodeURIComponent(pass)}`))
     .then(r => r.json())
     .then(d => { label.innerText = d.status; });
 }
@@ -2687,9 +2877,9 @@ function finishSelection() {
   selectionAnchor = -1;
 
   if (currentSelStart === currentSelEnd) {
-    fetch('/api/setcursor?pos=' + currentSelStart).then(r => r.json()).then(d => updateState(d));
+    fetch(withPin('/api/setcursor?pos=' + currentSelStart)).then(r => r.json()).then(d => updateState(d));
   } else {
-    fetch(`/api/setcursor?start=${currentSelStart}&end=${currentSelEnd}`).then(r => r.json()).then(d => updateState(d));
+    fetch(withPin(`/api/setcursor?start=${currentSelStart}&end=${currentSelEnd}`)).then(r => r.json()).then(d => updateState(d));
   }
 }
 
@@ -2797,7 +2987,7 @@ function bindCaretHandleEvents(handleEl, side) {
     if (activeCaretHandle !== side) return;
     activeCaretHandle = null;
     handleEl.classList.remove('dragging');
-    fetch(`/api/setcursor?start=${currentSelStart}&end=${currentSelEnd}`)
+    fetch(withPin(`/api/setcursor?start=${currentSelStart}&end=${currentSelEnd}`))
       .then(r => r.json())
       .then(d => updateState(d));
   };
@@ -2944,7 +3134,7 @@ function syncLcdCursorToTtsWord(wordStart, wordEnd) {
   lcdCursorSyncInFlight = true;
   pendingLcdSync = null;
 
-  fetch(`/api/setcursor?pos=${wordStart}&wordEnd=${wordEnd}&keepSel=1`, { cache: 'no-store' })
+  fetch(withPin(`/api/setcursor?pos=${wordStart}&wordEnd=${wordEnd}&keepSel=1`, { cache: 'no-store' }))
     .then(r => r.ok ? r.json() : null)
     .then(d => {
       if (d && ttsSyncLcdCursor) {
@@ -3102,27 +3292,15 @@ function setTtsPlaybackControls(visible, paused = false) {
 
       // Weighted timeline sync when onboundary isn't emitted (Android)
       if (!ttsBoundarySupported && ttsActiveWordTimeline.length > 0 && ttsSpeakStartTime > 0) {
-        const elapsedMs = Date.now() - ttsSpeakStartTime;
-        const lcdElapsedMs = elapsedMs + LCD_SYNC_LEAD_MS;
-
+        const elapsedMs = Date.now() - ttsSpeakStartTime + LCD_SYNC_LEAD_MS;
         let activeEntry = ttsActiveWordTimeline[0];
-        let lcdEntry = ttsActiveWordTimeline[0];
 
         for (let i = 0; i < ttsActiveWordTimeline.length; i++) {
           if (elapsedMs >= ttsActiveWordTimeline[i].startMs) {
             activeEntry = ttsActiveWordTimeline[i];
-          }
-          if (lcdElapsedMs >= ttsActiveWordTimeline[i].startMs) {
-            lcdEntry = ttsActiveWordTimeline[i];
-          } else if (elapsedMs < ttsActiveWordTimeline[i].startMs) {
+          } else {
             break;
           }
-        }
-
-        if (lcdEntry && ttsBufferBaseIdx >= 0 && ttsFullQueueText) {
-          let wEnd = lcdEntry.globalStart;
-          while (wEnd < ttsFullQueueText.length && !/\s/.test(ttsFullQueueText[wEnd])) wEnd++;
-          syncLcdCursorToTtsWord(ttsBufferBaseIdx + lcdEntry.globalStart, ttsBufferBaseIdx + wEnd);
         }
 
         if (activeEntry) {
@@ -3342,7 +3520,7 @@ function speakTextUtterance(str, force = false, isResumeChunk = false, bufferSta
       setTtsPlaybackControls(false, false);
     }
   } else if (force) {
-    alert('Web Speech TTS is not supported in this captive browser popup. Please open in Chrome or Safari at http://192.168.4.1');
+    alert('Web Speech TTS is not supported in this captive browser popup. Please open in Chrome or Safari at http://braillify.local');
   }
 }
 
@@ -3469,7 +3647,7 @@ function copyFullText(){
 function flashCopyStatus(){
   const label = document.getElementById('copy-btn-text');
   label.innerText = 'Copied!';
-  setTimeout(() => label.innerText = 'Copy Text', 1500);
+  setTimeout(() => label.innerText = 'Copy', 1500);
 }
 
 function deleteSelectionWeb() {
@@ -3488,18 +3666,6 @@ function sendCmd(action, val = null) {
   let url = '/api/cmd?action=' + encodeURIComponent(action);
   if (val !== null) url += '&val=' + encodeURIComponent(val);
   apiFetch(url).then(d => updateState(d)).catch(() => {});
-}
-
-function startKeyHold(k){
-  sendKey(k);
-  if(['0','D','7','C'].includes(k)){
-    holdTimer = setTimeout(() => { repeatInterval = setInterval(() => sendKey(k), 120); }, 600);
-  }
-}
-
-function stopKeyHold(){
-  if(holdTimer){ clearTimeout(holdTimer); holdTimer = null; }
-  if(repeatInterval){ clearInterval(repeatInterval); repeatInterval = null; }
 }
 
 /* ---------- SWIPE-TO-TEXT (BRAILLE DOT-GLIDE) ---------- */
@@ -3542,7 +3708,7 @@ function syncSwipePreviewFromDevice(bits) {
   swipePreviewController = new AbortController();
   const seq = ++swipePreviewSeq;
 
-  fetch(`/api/cell?bits=${bits}&commit=0`, { signal: swipePreviewController.signal, cache: 'no-store' })
+  fetch(withPin(`/api/cell?bits=${bits}&commit=0`), { signal: swipePreviewController.signal, cache: 'no-store' })
     .then(r => r.json())
     .then(d => {
       if (seq !== swipePreviewSeq) return;
@@ -3799,17 +3965,29 @@ function setDisconnectedState(disconnected, force = false) {
   }
 }
 
+let stateEpoch = 0;
+
 async function apiFetch(url, timeoutMs = 2500, isBackgroundPoll = false) {
   if (DEV_MODE) return Promise.reject(new Error('DEV_MODE active'));
 
-  if (!isBackgroundPoll) inFlightCmdCount++;
+  if (!isBackgroundPoll) {
+    inFlightCmdCount++;
+    stateEpoch++;
+  }
+  const reqEpoch = stateEpoch;
+
   try {
-    const res = await fetchWithTimeout(url, {}, timeoutMs);
+    const res = await fetchWithTimeout(withPin(url), {}, timeoutMs);
     if (!res.ok) throw new Error('HTTP ' + res.status);
 
     const data = await res.json();
     failedPollCount = 0;
     if (isDeviceDisconnected) setDisconnectedState(false);
+
+    // Discard stale background poll if a user command ran while it was in flight
+    if (isBackgroundPoll && (reqEpoch !== stateEpoch || inFlightCmdCount > 0)) {
+      return null;
+    }
     return data;
   } catch (err) {
     failedPollCount++;
@@ -3873,8 +4051,7 @@ function updateState(d){
   }
 
   if (!ttsSyncLcdCursor && !lcdCursorSyncInFlight) {
-    document.getElementById('lcd-line0').innerText = d.lcd0;
-    document.getElementById('lcd-line1').innerText = d.lcd1;
+    renderVirtualLcd(d);
   }
 
   if (typeof d.readAloudSeq === 'number') {
@@ -3901,9 +4078,6 @@ function updateState(d){
   }
 
   updateWifiSignalUI(d.wifiConnected, d.rssi);
-
-  document.getElementById('lcd-line0').innerText = d.lcd0;
-  document.getElementById('lcd-line1').innerText = d.lcd1;
 
   if (!isSwipingDots && !isCommittingSwipe) {
     currentBits = d.bits;
@@ -3959,6 +4133,26 @@ function updateState(d){
     }
   }
 
+  if (d.showBrailleLcd !== undefined) {
+    currentShowBrailleLcd = Boolean(d.showBrailleLcd);
+    const brlLcdEl = document.getElementById('braille-lcd-toggle');
+    if (brlLcdEl && document.activeElement !== brlLcdEl) {
+      brlLcdEl.checked = currentShowBrailleLcd;
+    }
+  }
+  if (typeof d.showBrailleLcd === 'boolean') {
+    currentShowBrailleLcd = d.showBrailleLcd;
+    const brailleLcdToggle = document.getElementById('brailleLcdModeToggle');
+    if (brailleLcdToggle && document.activeElement !== brailleLcdToggle) {
+      brailleLcdToggle.checked = currentShowBrailleLcd;
+    }
+  }
+  if (d.banner0 || d.banner1) {
+    localBanner0 = d.banner0;
+    localBanner1 = d.banner1;
+    localBannerUntil = Date.now() + 900;
+  }
+
   currentFullText = d.fullText || "";
   currentCursorPos = d.cursor || 0;
 
@@ -3992,7 +4186,7 @@ async function triggerOtaUpdate() {
   statusEl.innerText = 'Triggering OTA process...';
 
   try {
-    const res = await fetch('/api/ota_update');
+    const res = await fetch(withPin('/api/ota_update'));
     const data = await res.json();
     statusEl.innerText = data.status || 'OTA update initiated on ESP32!';
   } catch (err) {
@@ -4015,11 +4209,8 @@ async function pollState() {
 
   try {
     const d = await apiFetch('/api/state', 2500, true);
-    updateState(d);
-
-    if (wasDisconnected || !hasAnnouncedConnect) {
-      hasAnnouncedConnect = true;
-      fetchWithTimeout('/api/cmd?action=notify&msg=Device%20Connected&sub=Web%20UI%20Active', {}, 1500).catch(() => {});
+    if (d) {
+      updateState(d);
     }
   } catch (e) {
   } finally {
