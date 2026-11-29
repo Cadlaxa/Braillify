@@ -15,7 +15,7 @@
 #include <HTTPUpdate.h>
 #include <HTTPClient.h>
 #include <vector>
-#define FIRMWARE_VERSION "1.0.7.6"
+#define FIRMWARE_VERSION "1.0.7.8"
 
 Preferences prefs;
 uint32_t bootId = 0;
@@ -29,8 +29,12 @@ LiquidCrystal_I2C lcd(I2C_ADDR, 16, 2);
 
 #define LCD_BACKLIGHT_PIN 18 // PWM Backlight Control Pin
 int lcdBrightness = 100;     // 0 - 100%
+unsigned long lcdTimeoutSec = 0;
+unsigned long lastActivityMillis = 0;
+bool isLcdInStandby = false;
 int soundVolume = 100;       // 0 - 100%
 int ttsMode = 1;             // 0: OFF, 1: CHAR_AND_WORD, 2: WORD_ONLY, 3: FULL_TEXT
+String ttsLang = "auto";
 uint32_t readAloudSeq = 0;
 int contractionMode = 0;
 byte pendingSymbolPrefix = 0;
@@ -1521,6 +1525,7 @@ void handleApiVerifyPin() {
   }
   if (server.hasArg("pin")) {
     if (server.arg("pin") == devicePin) {
+      wakeLcdOnActivity();
       String msg = server.hasArg("msg") ? server.arg("msg") : "Device Connected";
       String sub = server.hasArg("sub") ? server.arg("sub") : "Web App Linked  ";
       connectionTone();
@@ -1615,6 +1620,7 @@ void handleApiFactoryReset() {
 void handleApiInsert() {
   if (server.hasArg("text")) {
     String incoming = server.arg("text");
+    wakeLcdOnActivity();
     if (incoming.length() > 0) {
       pushUndoState();
       if (hasSelection()) {
@@ -1647,6 +1653,7 @@ void handleApiInsert() {
 void handleApiCmd() {
   if (server.hasArg("action")) {
     String act = server.arg("action");
+    wakeLcdOnActivity();
 
     if (act == "clear") {
       if (fullBuffer.length() > 0) {
@@ -1756,6 +1763,7 @@ void handleApiCell() {
   if (server.hasArg("bits")) {
     byte mask = (byte)(server.arg("bits").toInt() & 0x3F);
     brailleBits = mask;
+    wakeLcdOnActivity();
 
     bool shouldCommit = !server.hasArg("commit") || (server.arg("commit").toInt() == 1);
     if (shouldCommit && brailleBits > 0) {
@@ -1773,6 +1781,7 @@ void handleApiSlot() {
   int slot = server.hasArg("slot") ? constrain(server.arg("slot").toInt(), 1, 4) : 1;
   String op = server.hasArg("op") ? server.arg("op") : "load";
   String path = (slot == 1) ? "/buffer.txt" : ("/slot" + String(slot) + ".txt");
+  wakeLcdOnActivity();
 
   if (op == "save") {
     String checkText = fullBuffer;
@@ -2159,6 +2168,7 @@ void handleApiFinishSetup() {
 void handleApiSetText() {
   if (server.hasArg("text")) {
     String incoming = server.arg("text");
+    wakeLcdOnActivity();
 
     if (incoming.length() >= MAX_BUFFER) {
       incoming = incoming.substring(0, MAX_BUFFER - 1);
@@ -2204,6 +2214,12 @@ void handleApiSettings() {
     prefs.putInt("bright", lcdBrightness);
   }
 
+  if (server.hasArg("lcdTimeout")) {
+    lcdTimeoutSec = server.arg("lcdTimeout").toInt();
+    prefs.putULong("lcdTimeout", lcdTimeoutSec);
+    wakeLcdOnActivity();
+  }
+
   if (server.hasArg("volume")) {
     int newVol = server.arg("volume").toInt();
     newVol = constrain(newVol, 0, 100);
@@ -2230,6 +2246,15 @@ void handleApiSettings() {
     prefs.putInt("ttsMode", ttsMode);
   }
 
+  if (server.hasArg("ttsLang")) {
+    String langArg = server.arg("ttsLang");
+    langArg.trim();
+    if (langArg == "auto" || langArg == "en-US" || langArg == "en-GB" || langArg == "fil-PH") {
+      ttsLang = langArg;
+      prefs.putString("ttsLang", ttsLang);
+    }
+  }
+
   prefs.end();
 
   if (modeChanged) {
@@ -2248,10 +2273,12 @@ void handleApiPower() {
   if (server.hasArg("state")) {
     String state = server.arg("state");
     if (state == "off") {
+      isLcdInStandby = false;
       applyBrightness(0);
       lcd.noDisplay();
       lcd.noBacklight();
     } else if (state == "on") {
+      wakeLcdOnActivity();
       lcd.display();
       lcd.backlight();
       applyBrightness(lcdBrightness > 0 ? lcdBrightness : 100);
@@ -2361,10 +2388,14 @@ void getSystemStateJson(String &jsonOut) {
   jsonOut += "\"wifiConnected\":" + String(connected ? "true" : "false") + ",";
   jsonOut += "\"rssi\":" + String(currentRssi) + ",";
   jsonOut += "\"brightness\":" + String(lcdBrightness) + ",";
+  jsonOut += "\"lcdTimeout\":" + String(lcdTimeoutSec) + ",";
+  jsonOut += "\"lcdStandby\":" + String(isLcdInStandby ? "true" : "false") + ",";
   jsonOut += "\"volume\":" + String(reportedVolume) + ",";
   jsonOut += "\"feedbackMode\":" + String((int)feedbackMode) + ",";
   jsonOut += "\"autoUpdate\":" + String(autoUpdateOnBoot ? "true" : "false") + ",";
   jsonOut += "\"showBrailleLcd\":" + String(showBrailleLcd ? "true" : "false") + ",";
+  jsonOut += "\"ttsMode\":" + String(ttsMode) + ",";
+  jsonOut += "\"ttsLang\":\"" + escapeJsonString(ttsLang) + "\",";
   jsonOut += "\"readAloudSeq\":" + String(readAloudSeq);
   jsonOut += "}";
 }
@@ -2392,6 +2423,7 @@ void handleApiKey() {
     String kArg = server.arg("k");
     if (kArg.length() > 0) {
       char key = kArg.charAt(0);
+      wakeLcdOnActivity();
       handleKeyPress(key);
     }
   }
@@ -2404,6 +2436,7 @@ void handleApiSetCursor() {
     int e = server.arg("end").toInt();
     s = constrain(s, 0, fullBuffer.length());
     e = constrain(e, 0, fullBuffer.length());
+    wakeLcdOnActivity();
     if (s <= e) {
       selectStart = s;
       selectEnd = e;
@@ -2416,6 +2449,7 @@ void handleApiSetCursor() {
     scrollWindow();
     redrawLCDLine();
   } else if (server.hasArg("pos")) {
+    wakeLcdOnActivity();
     int newPos = server.arg("pos").toInt();
     if (newPos >= 0 && newPos <= fullBuffer.length()) {
       cursorPos = newPos;
@@ -2562,6 +2596,17 @@ void readBufferAloud() {
   showLcdBanner("Reading on App..", textToRead.substring(0, 16), 1500);
 }
 
+void wakeLcdOnActivity() {
+  lastActivityMillis = millis();
+  if (isLcdInStandby) {
+    isLcdInStandby = false;
+    lcd.display();
+    applyBrightness(lcdBrightness > 0 ? lcdBrightness : 100);
+    updateLCDMode();
+    redrawLCDLine();
+  }
+}
+
 // ---------- ESP32 Setup & Loop ----------
 void setup() {
   bootId = esp_random();
@@ -2605,6 +2650,8 @@ void setup() {
   setupLittleFS();
 
   prefs.begin("settings", false);
+  ttsMode = prefs.getInt("ttsMode", 1);
+  ttsLang = prefs.getString("ttsLang", "auto");
   feedbackMode = (FeedbackMode)prefs.getUInt("fbmode", 0);
   lcdBrightness = prefs.getInt("bright", 100);
   soundVolume = prefs.getInt("vol", 100);
@@ -2612,9 +2659,11 @@ void setup() {
   contractionMode = prefs.getInt("conMode", 0);
   isSetupDone = prefs.getBool("setupDone", false);
   autoUpdateOnBoot = prefs.getBool("autoUpdate", true);
+  lcdTimeoutSec = prefs.getULong("lcdTimeout", 0);
   prefs.end();
   loadSecurityPreferences();
   applyBrightness(lcdBrightness);
+  lastActivityMillis = millis();
 
   WiFi.persistent(false);
   WiFi.mode(WIFI_AP_STA);
@@ -3075,6 +3124,14 @@ void loop() {
     redrawLCDLine();
   }
 
+  if (!isLcdInStandby && lcdTimeoutSec > 0 && lcdBrightness > 0) {
+    if (millis() - lastActivityMillis >= (lcdTimeoutSec * 1000UL)) {
+      isLcdInStandby = true;
+      ledcWrite(1, 0);
+      lcd.noBacklight();
+    }
+  }
+
   dnsServer.processNextRequest();
   server.handleClient();
   checkWifiStatus();
@@ -3106,8 +3163,19 @@ void loop() {
       handleHashSinglePress();
       brailleBits = 0;
   }
+  static bool ignoreUntilRelease = false;
 
   if (key != NO_KEY) {
+    if (isLcdInStandby) {
+      wakeLcdOnActivity();
+      ignoreUntilRelease = true;
+      lastKey = key;
+      return;
+    }
+    if (ignoreUntilRelease) {
+      return;
+    }
+    lastActivityMillis = now;
       if (key != lastKey) {
           lastKey = key;
           keyPressTime = now;
@@ -3145,6 +3213,7 @@ void loop() {
           }
       }
   } else {
+    ignoreUntilRelease = false;
       if (lastKey == '4' && !key4LongHandled) {
           handleKeyPress('4');
       } else if (lastKey == '*' && !starLongHandled) {

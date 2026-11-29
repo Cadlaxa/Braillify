@@ -1012,6 +1012,21 @@ const char index_html[] PROGMEM = R"rawliteral(
         </select>
       </div>
       <div class="setting-group">
+        <div class="setting-header">
+          <span>🗣️ TTS Language</span>
+          <span id="w-tts-lang-label">Auto</span>
+        </div>
+        <select id="w-tts-lang-select" class="setting-select" onchange="setTtsLang(this.value)">
+          <option value="auto">Auto (Match Braille Mode)</option>
+          <option value="en-US">English (US)</option>
+          <option value="en-GB">English (UK)</option>
+          <option value="fil-PH">Filipino (Philippines)</option>
+        </select>
+        <div style="font-size: 0.72rem; font-weight: 600; color: #57606a; margin-top: 4px;">
+          Sets the spoken accent and pronunciation engine for Read Aloud and typing feedback.
+        </div>
+      </div>
+      <div class="setting-group">
         <div class="setting-header"><span>🔊 Buzzer Volume</span><span id="w-vol-label">100%</span></div>
         <input type="range" id="w-vol-slider" min="0" max="100" value="100" class="setting-slider" onchange="setVolume(this.value)" oninput="document.getElementById('w-vol-label').innerText = (this.value > 0 ? this.value + '%' : 'MUTED')">
       </div>
@@ -1207,6 +1222,25 @@ const char index_html[] PROGMEM = R"rawliteral(
         <input type="range" id="volume-slider" min="0" max="100" value="100" class="setting-slider" onchange="setVolume(this.value)" oninput="document.getElementById('volume-val-label').innerText = (this.value > 0 ? this.value + '%' : 'MUTED (0%)')">
       </div>
 
+      <div class="setting-group">
+        <div class="setting-header">
+          <span>⏱️ LCD Standby Timeout</span>
+          <span id="lcd-standby-label">Off (Always On)</span>
+        </div>
+        <select id="lcd-standby-select" class="setting-select" onchange="setLcdStandby(this.value)">
+          <option value="0">Never (Always On)</option>
+          <option value="15">15 Seconds</option>
+          <option value="30">30 Seconds</option>
+          <option value="60">1 Minute</option>
+          <option value="120">2 Minutes</option>
+          <option value="300">5 Minutes</option>
+          <option value="600">10 Minutes</option>
+        </select>
+        <div style="font-size: 0.72rem; font-weight: 600; color: #57606a; margin-top: 4px;">
+          Turns off the LCD backlight when idle and wakes automatically on keypad or web activity.
+        </div>
+      </div>
+
       <div class="setting-group" style="background: var(--bg); border: 2px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-top: 14px; margin-bottom: 4px;">
         <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
           <div>
@@ -1231,6 +1265,22 @@ const char index_html[] PROGMEM = R"rawliteral(
           <option value="3">Mode 3: Speak Full Buffer Line</option>
           <option value="0">Mode 0: Web Speech TTS Disabled</option>
         </select>
+      </div>
+
+      <div class="setting-group">
+        <div class="setting-header">
+          <span>🗣️ TTS Language</span>
+          <span id="tts-lang-label">Auto</span>
+        </div>
+        <select id="tts-lang-select" class="setting-select" onchange="setTtsLang(this.value)">
+          <option value="auto">Auto (Match Braille Mode)</option>
+          <option value="en-US">English (US)</option>
+          <option value="en-GB">English (UK)</option>
+          <option value="fil-PH">Filipino (Philippines)</option>
+        </select>
+        <div style="font-size: 0.72rem; font-weight: 600; color: #57606a; margin-top: 4px;">
+          Sets the spoken accent and pronunciation engine for Read Aloud and typing feedback.
+        </div>
       </div>
 
       <div class="setting-group" style="margin-bottom: 8px;">
@@ -1394,7 +1444,7 @@ const char index_html[] PROGMEM = R"rawliteral(
 </div>
 
 <script>
-let sessionPin = localStorage.getItem('braillify_pin') || "";
+let sessionPin = sessionStorage.getItem('braillify_pin') || "";
 let isAuthenticated = false;
 let currentBits = 0;
 let currentFullText = "";
@@ -2050,8 +2100,8 @@ function updateSecurityConfigFromSettings() {
 }
 
 function syncPinLockState(hasPin) {
-  sessionPin = localStorage.getItem('braillify_pin') || "";
-  const isAuthed = localStorage.getItem('braillify_authed') === 'true' && (!hasPin || sessionPin.length === 4);
+  sessionPin = sessionStorage.getItem('braillify_pin') || "";
+  const isAuthed = sessionStorage.getItem('braillify_authed') === 'true' && (!hasPin || sessionPin.length === 4);
   const lockModal = document.getElementById('pin-lock-modal');
 
   if (!hasPin || isAuthed) {
@@ -2142,8 +2192,8 @@ function submitPinAuth() {
     })
     .then(data => {
       sessionPin = fullPin;
-      localStorage.setItem('braillify_pin', fullPin); // use newPin in submitForgotPinReset
-      localStorage.setItem('braillify_authed', 'true');
+      sessionStorage.setItem('braillify_pin', fullPin); // use newPin in submitForgotPinReset
+      sessionStorage.setItem('braillify_authed', 'true');
       isAuthenticated = true;
       const lockModal = document.getElementById('pin-lock-modal');
       if (lockModal) lockModal.classList.remove('active');
@@ -2446,6 +2496,18 @@ function switchSettingsTab(tabId) {
   }
 }
 
+function syncTtsLangUI(lang) {
+  const formatted = formatTtsLangLabel(lang);
+  ['tts-lang-select', 'w-tts-lang-select'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el && document.activeElement !== el) el.value = lang;
+  });
+  ['tts-lang-label', 'w-tts-lang-label'].forEach(id => {
+    const lbl = document.getElementById(id);
+    if (lbl) lbl.innerText = formatted;
+  });
+}
+
 function openSettingsModal(defaultTab = 'sound'){ 
   document.getElementById('brightness-slider').value = currentBrightness;
   document.getElementById('brightness-val-label').innerText = currentBrightness + '%';
@@ -2459,12 +2521,44 @@ function openSettingsModal(defaultTab = 'sound'){
   switchSettingsTab(defaultTab);
   
   document.getElementById('settings-modal').classList.add('active'); 
+
+  syncTtsLangUI(currentTtsLang);
+
+  const standbySelect = document.getElementById('lcd-standby-select');
+  const standbyLabel = document.getElementById('lcd-standby-label');
+  if (standbySelect) standbySelect.value = String(currentLcdTimeout);
+  if (standbyLabel) standbyLabel.innerText = formatStandbyLabel(currentLcdTimeout);
+
+  const ttsLangSelect = document.getElementById('tts-lang-select');
+  const ttsLangLabel = document.getElementById('tts-lang-label');
+  if (ttsLangSelect) ttsLangSelect.value = currentTtsLang;
+  if (ttsLangLabel) ttsLangLabel.innerText = formatTtsLangLabel(currentTtsLang);
+
   updateBodyScrollLock();
 }
 
 function closeSettingsModal(){ 
   document.getElementById('settings-modal').classList.remove('active'); 
   updateBodyScrollLock();
+}
+
+let currentLcdTimeout = 0;
+
+function formatStandbyLabel(sec) {
+  sec = parseInt(sec, 10) || 0;
+  if (sec <= 0) return 'Off (Always On)';
+  if (sec < 60) return sec + 's';
+  return (sec / 60) + (sec === 60 ? ' min' : ' mins');
+}
+
+function setLcdStandby(val) {
+  currentLcdTimeout = parseInt(val, 10) || 0;
+  const lbl = document.getElementById('lcd-standby-label');
+  if (lbl) lbl.innerText = formatStandbyLabel(currentLcdTimeout);
+
+  fetch(withPin('/api/settings?lcdTimeout=' + currentLcdTimeout))
+    .then(r => r.json())
+    .then(d => updateState(d));
 }
 
 function setBrightness(val) {
@@ -3211,6 +3305,77 @@ function clearTtsHighlight() {
   applyTtsHighlightToDom();
 }
 
+let currentTtsLang = localStorage.getItem('braillify_tts_lang') || 'auto';
+
+function formatTtsLangLabel(lang) {
+  switch (lang) {
+    case 'en-US': return 'English (US)';
+    case 'en-GB': return 'English (UK)';
+    case 'fil-PH': return 'Filipino';
+    default: return 'Auto';
+  }
+}
+
+function getResolvedTtsLang() {
+  if (currentTtsLang !== 'auto') return currentTtsLang;
+  // In Auto mode, use Filipino when Filipino Braille contraction mode (1) is active
+  return (typeof currentContractionMode !== 'undefined' && currentContractionMode === 1)
+    ? 'fil-PH'
+    : 'en-US';
+}
+
+function setTtsLang(val) {
+  currentTtsLang = val || 'auto';
+  localStorage.setItem('braillify_tts_lang', currentTtsLang);
+
+  syncTtsLangUI(currentTtsLang);
+
+  fetch(withPin('/api/settings?ttsLang=' + encodeURIComponent(currentTtsLang)))
+    .then(r => r.json())
+    .then(d => updateState(d))
+    .catch(() => {});
+}
+
+function applyVoiceLanguage(utterance) {
+  const targetLang = getResolvedTtsLang();
+  const normTarget = targetLang.replace('_', '-').toLowerCase();
+  utterance.lang = targetLang;
+
+  const voices = window.speechSynthesis.getVoices() || [];
+  if (voices.length === 0) {
+    // Fallback if voices haven't populated yet on Android
+    if (normTarget === 'fil-ph') utterance.lang = 'tl-PH';
+    return;
+  }
+
+  // Prefer downloaded offline voices (localService === true) for ESP32 AP mode
+  const sortedVoices = [...voices].sort((a, b) => (b.localService === true) - (a.localService === true));
+
+  const isFilipinoVoice = (v) => {
+    const l = (v.lang || '').replace('_', '-').toLowerCase();
+    const n = (v.name || '').toLowerCase();
+    return l.startsWith('fil') || l.startsWith('tl') || n.includes('filipino') || n.includes('tagalog');
+  };
+
+  let match = null;
+  if (normTarget === 'fil-ph') {
+    match = sortedVoices.find(isFilipinoVoice);
+  } else {
+    match = sortedVoices.find(v => (v.lang || '').replace('_', '-').toLowerCase() === normTarget);
+    if (!match) {
+      const prefix = normTarget.split('-')[0];
+      match = sortedVoices.find(v => (v.lang || '').replace('_', '-').toLowerCase().startsWith(prefix));
+    }
+  }
+
+  if (match) {
+    utterance.voice = match;
+    utterance.lang = match.lang; // Must match the voice's own locale string on Android
+  } else if (normTarget === 'fil-ph') {
+    utterance.lang = 'tl-PH';
+  }
+}
+
 function highlightSpokenWordAt(charIndexInQueue) {
   if (ttsBufferBaseIdx < 0 || !ttsFullQueueText) return;
 
@@ -3440,16 +3605,11 @@ function speakNextChunk() {
   ttsIsManualPauseCancel = false;
 
   const utter = new SpeechSynthesisUtterance(chunk.text);
-  utter.rate = rateVal;
   currentUtterance = utter;
+  utter.rate = rateVal;
+  applyVoiceLanguage(utter);
   ttsSpeakStartTime = 0;
   ttsActiveWordTimeline = buildWordTimeline(chunk.text, chunk.offset, rateVal);
-
-  const voices = window.speechSynthesis.getVoices();
-  if (voices && voices.length > 0) {
-    const prefVoice = voices.find(v => v.lang && v.lang.startsWith('en')) || voices[0];
-    if (prefVoice) utter.voice = prefVoice;
-  }
 
   utter.onboundary = (e) => {
     if (currentUtterance === utter && typeof e.charIndex === 'number') {
@@ -4117,6 +4277,18 @@ function updateState(d){
     document.getElementById('brightness-val-label').innerText = d.brightness + '%';
   }
 
+  if (d.lcdTimeout !== undefined) {
+    currentLcdTimeout = parseInt(d.lcdTimeout, 10) || 0;
+    const standbySelect = document.getElementById('lcd-standby-select');
+    const standbyLabel = document.getElementById('lcd-standby-label');
+    if (standbySelect && document.activeElement !== standbySelect) {
+      standbySelect.value = String(currentLcdTimeout);
+    }
+    if (standbyLabel) {
+      standbyLabel.innerText = formatStandbyLabel(currentLcdTimeout);
+    }
+  }
+
   if (d.volume !== undefined) {
     if (currentFeedbackMode === 0 && d.volume > 0) {
       currentVolume = d.volume;
@@ -4126,6 +4298,12 @@ function updateState(d){
       document.getElementById('volume-slider').value = displayVol;
       document.getElementById('volume-val-label').innerText = (displayVol > 0) ? displayVol + '%' : 'MUTED (0%)';
     }
+  }
+
+  if (d.ttsLang !== undefined) {
+    currentTtsLang = d.ttsLang || 'auto';
+    localStorage.setItem('braillify_tts_lang', currentTtsLang);
+    syncTtsLangUI(currentTtsLang);
   }
 
   if (d.autoUpdate !== undefined) {
