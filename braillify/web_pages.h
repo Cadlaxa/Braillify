@@ -1356,9 +1356,15 @@ const char index_html[] PROGMEM = R"rawliteral(
       <div class="setting-group" style="margin-bottom: 16px;">
         <div class="setting-header" style="margin-bottom: 8px;"><span>🔐 Security & Authentication</span></div>
         <div class="wifi-input-group" style="margin-bottom: 8px;">
-          <div class="password-wrap">
-            <input type="password" maxlength="4" id="cfg-pin" class="wifi-input" inputmode="numeric" pattern="[0-9]*" placeholder="New 4-Digit PIN">
-            <button type="button" class="eye-toggle-btn" onclick="togglePasswordVisibility(['cfg-pin'], this)" aria-label="Show PIN" title="Show PIN"></button>
+          <div style="display: flex; gap: 8px; width: 100%;">
+            <div class="password-wrap" id="cfg-old-pin-wrap" style="flex: 1; min-width: 0;">
+              <input type="password" maxlength="4" id="cfg-old-pin" class="wifi-input" inputmode="numeric" pattern="[0-9]*" placeholder="Old PIN">
+              <button type="button" class="eye-toggle-btn" onclick="togglePasswordVisibility(['cfg-old-pin'], this)" aria-label="Show Old PIN" title="Show Old PIN"></button>
+            </div>
+            <div class="password-wrap" style="flex: 1; min-width: 0;">
+              <input type="password" maxlength="4" id="cfg-pin" class="wifi-input" inputmode="numeric" pattern="[0-9]*" placeholder="New PIN">
+              <button type="button" class="eye-toggle-btn" onclick="togglePasswordVisibility(['cfg-pin'], this)" aria-label="Show New PIN" title="Show New PIN"></button>
+            </div>
           </div>
           <input type="text" id="cfg-sec-q" class="wifi-input" placeholder="Security Question">
           <input type="text" id="cfg-sec-a" class="wifi-input" placeholder="Security Answer">
@@ -1457,6 +1463,7 @@ let activeDeckPage = 0;
 let selectedSlot = 1;
 let lastUtteranceText = "";
 let currentShowBrailleLcd = false;
+let deviceHasPin = false;
 
 let isSelecting = false;
 let selectionAnchor = -1;
@@ -2078,25 +2085,53 @@ function saveWizardSecurity() {
     .catch(() => nextWizardStep(5));
 }
 
-function updateSecurityConfigFromSettings() {
-  const pin = document.getElementById('cfg-pin').value;
-  const q = document.getElementById('cfg-sec-q').value;
-  const a = document.getElementById('cfg-sec-a').value;
+async function updateSecurityConfigFromSettings() {
+  const oldPin = (document.getElementById('cfg-old-pin').value || '').trim();
+  const newPin = (document.getElementById('cfg-pin').value || '').trim();
+  const q = (document.getElementById('cfg-sec-q').value || '').trim();
+  const a = (document.getElementById('cfg-sec-a').value || '').trim();
 
-  if (pin.length !== 4 || !q || !a) {
-    alert('Please enter a valid 4-digit PIN, security question, and answer.');
+  if (deviceHasPin && !/^\d{4}$/.test(oldPin)) {
+    alert('Please enter your current 4-digit Old PIN.');
     return;
   }
 
-  fetch(withPin(`/api/save_security?pin=${encodeURIComponent(pin)}&secQ=${encodeURIComponent(q)}&secA=${encodeURIComponent(a)}`))
-    .then(r => r.json())
-    .then(d => {
-      alert('✅ ' + (d.msg || 'Security configuration saved to Preferences!'));
-      document.getElementById('cfg-pin').value = '';
-      document.getElementById('cfg-sec-q').value = '';
-      document.getElementById('cfg-sec-a').value = '';
-    })
-    .catch(() => alert('❌ Failed to update security preferences.'));
+  if (!/^\d{4}$/.test(newPin) || !q || !a) {
+    alert('Please enter a valid 4-digit New PIN, security question, and answer.');
+    return;
+  }
+
+  try {
+    if (deviceHasPin || oldPin.length > 0) {
+      const verifyRes = await fetch('/api/verify_pin?pin=' + encodeURIComponent(oldPin));
+      if (!verifyRes.ok) {
+        alert('❌ Incorrect Old PIN.');
+        return;
+      }
+      sessionPin = oldPin;
+      sessionStorage.setItem('braillify_pin', oldPin);
+    }
+
+    // Save the new PIN (pass oldPin separately so pin= isn't duplicated by withPin)
+    const saveUrl = `/api/save_security?pin=${encodeURIComponent(newPin)}&oldPin=${encodeURIComponent(oldPin)}&secQ=${encodeURIComponent(q)}&secA=${encodeURIComponent(a)}`;
+    const saveRes = await fetch(saveUrl);
+    if (!saveRes.ok) throw new Error('Save failed');
+    const d = await saveRes.json();
+
+    sessionPin = newPin;
+    sessionStorage.setItem('braillify_pin', newPin);
+    sessionStorage.setItem('braillify_authed', 'true');
+    isAuthenticated = true;
+    deviceHasPin = true;
+
+    alert('✅ ' + (d.msg || 'Security preferences and new PIN saved!'));
+    document.getElementById('cfg-old-pin').value = '';
+    document.getElementById('cfg-pin').value = '';
+    document.getElementById('cfg-sec-q').value = '';
+    document.getElementById('cfg-sec-a').value = '';
+  } catch (err) {
+    alert('❌ Failed to update security preferences.');
+  }
 }
 
 function syncPinLockState(hasPin) {
@@ -3008,7 +3043,7 @@ function selectWordAroundIndex(idx) {
   currentSelEnd = e;
   currentCursorPos = e;
   updateVisualSelection(s, e);
-  fetch(`/api/setcursor?start=${s}&end=${e}`).then(r => r.json()).then(d => updateState(d));
+  fetch(withPin(`/api/setcursor?start=${s}&end=${e}`).then(r => r.json()).then(d => updateState(d)));
 }
 
 textContainer.addEventListener('touchstart', (e) => {
@@ -4067,17 +4102,16 @@ window.addEventListener('mouseup', () => {
   }
 });
 
-function updateDotsUI(){
-  const dots=[1,2,4,8,16,32];
-  const btnMap=[1,2,3,4,5,6];
-  dots.forEach((bit,idx)=>{
-    let dotNum=btnMap[idx];
-    let el=document.getElementById('vdot'+dotNum);
-    if(el) (bit & currentBits)?el.classList.add('active'):el.classList.remove('active');
+function updateDotsUI() {
+  const bitsVal = Number.isFinite(currentBits) ? currentBits : 0;
+  const dots = [1, 2, 4, 8, 16, 32];
+  const btnMap = [1, 2, 3, 4, 5, 6];
+  dots.forEach((bit, idx) => {
+    const el = document.getElementById('vdot' + btnMap[idx]);
+    if (el) (bit & bitsVal) ? el.classList.add('active') : el.classList.remove('active');
   });
-  document.getElementById('bit-val').innerText='0b'+currentBits.toString(2).padStart(6,'0');
-  document.getElementById('dec-val').innerText=currentBits;
-
+  document.getElementById('bit-val').innerText = '0b' + bitsVal.toString(2).padStart(6, '0');
+  document.getElementById('dec-val').innerText = bitsVal;
 }
 
 function updateWifiSignalUI(connected, rssi) {
@@ -4230,6 +4264,7 @@ function updateState(d){
   }
 
   syncPinLockState(Boolean(d.hasPin));
+  deviceHasPin = Boolean(d.hasPin);
 
   if (d.setupDone === false && !hasSetupWizardPrompted) {
     hasSetupWizardPrompted = true;
@@ -4243,9 +4278,11 @@ function updateState(d){
   updateWifiSignalUI(d.wifiConnected, d.rssi);
 
   if (!isSwipingDots && !isCommittingSwipe) {
-    currentBits = d.bits;
-    updateDotsUI();
-    if (Date.now() >= swipePreviewHoldUntil) {
+    if (typeof d.bits === 'number') {
+      currentBits = d.bits;
+      updateDotsUI();
+    }
+    if (Date.now() >= swipePreviewHoldUntil && d.preview !== undefined) {
       document.getElementById('char-preview').innerText = d.preview || '~';
     }
   }

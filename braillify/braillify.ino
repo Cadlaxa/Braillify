@@ -15,7 +15,7 @@
 #include <HTTPUpdate.h>
 #include <HTTPClient.h>
 #include <vector>
-#define FIRMWARE_VERSION "1.0.7.8"
+#define FIRMWARE_VERSION "1.0.7.9"
 
 Preferences prefs;
 uint32_t bootId = 0;
