@@ -2112,10 +2112,12 @@ async function updateSecurityConfigFromSettings() {
       sessionStorage.setItem('braillify_pin', oldPin);
     }
 
-    // Save the new PIN (pass oldPin separately so pin= isn't duplicated by withPin)
-    const saveUrl = `/api/save_security?pin=${encodeURIComponent(newPin)}&oldPin=${encodeURIComponent(oldPin)}&secQ=${encodeURIComponent(q)}&secA=${encodeURIComponent(a)}`;
+    // 2. Authenticate with current PIN via withPin() and send newPin
+    const baseUrl = `/api/save_security?newPin=${encodeURIComponent(newPin)}&secQ=${encodeURIComponent(q)}&secA=${encodeURIComponent(a)}`;
+    const saveUrl = deviceHasPin ? withPin(baseUrl) : `/api/save_security?pin=${encodeURIComponent(newPin)}&secQ=${encodeURIComponent(q)}&secA=${encodeURIComponent(a)}`;
+
     const saveRes = await fetch(saveUrl);
-    if (!saveRes.ok) throw new Error('Save failed');
+    if (!saveRes.ok) throw new Error('HTTP ' + saveRes.status);
     const d = await saveRes.json();
 
     sessionPin = newPin;
@@ -3043,7 +3045,9 @@ function selectWordAroundIndex(idx) {
   currentSelEnd = e;
   currentCursorPos = e;
   updateVisualSelection(s, e);
-  fetch(withPin(`/api/setcursor?start=${s}&end=${e}`).then(r => r.json()).then(d => updateState(d)));
+  fetch(withPin(`/api/setcursor?start=${s}&end=${e}`))
+    .then(r => r.json())
+    .then(d => updateState(d));
 }
 
 textContainer.addEventListener('touchstart', (e) => {

@@ -15,7 +15,7 @@
 #include <HTTPUpdate.h>
 #include <HTTPClient.h>
 #include <vector>
-#define FIRMWARE_VERSION "1.0.7.9"
+#define FIRMWARE_VERSION "1.0.8.0"
 
 Preferences prefs;
 uint32_t bootId = 0;
@@ -1574,8 +1574,10 @@ void handleApiSaveSecurity() {
     return;
   }
 
-  if (server.hasArg("pin") && server.hasArg("secQ") && server.hasArg("secA")) {
-    if (saveSecurityPreferences(server.arg("pin"), server.arg("secQ"), server.arg("secA"))) {
+  String targetPin = server.hasArg("newPin") ? server.arg("newPin") : (server.hasArg("pin") ? server.arg("pin") : "");
+
+  if (targetPin.length() == 4 && server.hasArg("secQ") && server.hasArg("secA")) {
+    if (saveSecurityPreferences(targetPin, server.arg("secQ"), server.arg("secA"))) {
       server.send(200, "application/json", "{\"status\":\"success\",\"msg\":\"Security preferences saved!\"}");
       return;
     }
