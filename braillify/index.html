@@ -137,6 +137,9 @@
     .fc-actions { display: flex; gap: 8px; }
     .fc-btn { flex: 1; background: #fff3e0; border: 2px solid var(--border); color: var(--orange-dark); font-size: 0.8rem; font-weight: 800; padding: 8px; border-radius: 6px; cursor: pointer; box-shadow: 2px 2px 0px var(--border); text-align: center; transition: all .05s; }
     .fc-btn:active { transform: translate(1px, 1px); box-shadow: 0px 0px 0px var(--border); }
+    .fc-dot-grid { display: grid; grid-template-columns: repeat(2, 34px); grid-gap: 10px; background: #ffffff; border: 2px solid var(--border); padding: 10px 14px; border-radius: 8px; margin-top: 12px; }
+    .fc-dot-btn { width: 34px; height: 34px; border-radius: 50%; background: #d0d7de; border: 2px solid var(--border); font-size: 0.75rem; font-weight: 900; color: var(--text); cursor: pointer; display: flex; align-items: center; justify-content: center; transition: all 0.1s; }
+    .fc-dot-btn.active { background: var(--green); color: #ffffff; box-shadow: 0 0 6px rgba(76,175,80,0.6); }
 
     .wifi-list { max-height: 140px; overflow-y: auto; border: 2px solid var(--border); border-radius: 8px; margin-bottom: 12px; background: var(--bg); }
     .wifi-item { padding: 8px 12px; border-bottom: 1px solid #d0d7de; display: flex; justify-content: space-between; align-items: center; cursor: pointer; font-weight: 700; font-size: 0.85rem; }
@@ -254,6 +257,25 @@
     .char-pair.selected { background: #bbdefb !important; color: #0d47a1 !important; box-shadow: inset 0 0 0 1px var(--blue); border-radius: 3px; }
     .char-pair.cursor-here { background: var(--orange); color: #ffffff; font-weight: bold; animation: blink 1s infinite; }
     .char-pair.tts-speaking { background: #fff59d !important; color: #111827 !important; box-shadow: inset 0 -2.5px 0 var(--orange-dark); border-radius: 4px; }
+    .char-pair.is-trigger { border: 1px dashed #cbd5e1; border-radius: 6px; padding: 2px 3px;}
+    .char-pair.is-trigger .top-char { font-family: system-ui, -apple-system, sans-serif; font-size: 0.56rem;
+      font-weight: 900;
+      letter-spacing: 0.3px;
+      padding: 2px 4px;
+      border-radius: 4px;
+      line-height: 1;
+      margin-top: 1px;
+      margin-bottom: 1px;
+      text-transform: uppercase;
+    }
+    .char-pair.trig-cap .top-char  { background: #fff3e0; color: #e65100; border: 1px solid #ffb74d; }
+    .char-pair.trig-num .top-char  { background: #e3f2fd; color: #0277bd; border: 1px solid #64b5f6; }
+    .char-pair.trig-spec .top-char { background: #f3e5f5; color: #6a1b9a; border: 1px solid #ba68c8; }
+    .char-pair.trig-text .top-char { background: #e8f5e9; color: #2e7d32; border: 1px solid #81c784; }
+    .char-pair.is-trigger.cursor-here {
+      background: var(--orange);
+      border-color: var(--border);
+    }
     @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
     .char-pair .top-char { font-size: 1.1rem; font-weight: 900; font-family: 'Courier New', monospace; line-height: 1; pointer-events: none; }
     .char-pair .sub-braille { font-size: 0.85rem; line-height: 1; margin-top: 2px; opacity: 0.85; font-family: sans-serif; pointer-events: none; }
@@ -347,6 +369,10 @@
         height: 100dvh;
         align-items: center;
       }
+
+      .modal-overlay { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; background: rgba(17,24,39,0.5); backdrop-filter: blur(3px); display: none; justify-content: center; align-items: center; z-index: 999; padding: 15px; overflow-y: auto; -webkit-overflow-scrolling: touch; box-sizing: border-box; }
+      .modal-overlay.active { display: flex; }
+      .modal-content { width: 100%; max-width: 560px; box-sizing: border-box; background: #ffffff; border: 3px solid var(--border); border-radius: 12px; box-shadow: 8px 8px 0px var(--border); padding: 20px; position: relative; animation: popIn 0.2s cubic-bezier(0.175, 0.885, 0.32, 1.275); max-height: 85vh; overflow-y: auto; }
 
       .container {
         width: 100%;
@@ -474,6 +500,11 @@
       body {
         padding: 4px 8px;
       }
+
+      modal-overlay { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; background: rgba(17,24,39,0.5); backdrop-filter: blur(3px); display: none; justify-content: center; align-items: center; z-index: 999; padding: 15px; overflow-y: auto; -webkit-overflow-scrolling: touch; box-sizing: border-box; }
+     .modal-overlay.active { display: flex; }
+     .modal-content { width: 100%; max-width: 560px; box-sizing: border-box; background: #ffffff; border: 3px solid var(--border); border-radius: 12px; box-shadow: 8px 8px 0px var(--border); padding: 20px; position: relative; animation: popIn 0.2s cubic-bezier(0.175, 0.885, 0.32, 1.275); max-height: 85vh; overflow-y: auto; }
+
 
       .container {
         width: 100%;
@@ -1411,9 +1442,21 @@
       <div class="fc-target-label">TYPE THIS CHARACTER</div>
       <div class="fc-target-char" id="fc-target">A</div>
       <div class="fc-trigger-info" id="fc-trigger-info">AUTO Mode Trigger: Dot 6 (⠠)</div>
+      <div class="fc-dot-grid" id="fc-dot-grid" title="Tap dots or use keypad">
+        <button type="button" class="fc-dot-btn" id="fcdot1" onclick="sendKey('2')">1</button>
+        <button type="button" class="fc-dot-btn" id="fcdot4" onclick="sendKey('3')">4</button>
+        <button type="button" class="fc-dot-btn" id="fcdot2" onclick="sendKey('5')">2</button>
+        <button type="button" class="fc-dot-btn" id="fcdot5" onclick="sendKey('6')">5</button>
+        <button type="button" class="fc-dot-btn" id="fcdot3" onclick="sendKey('8')">3</button>
+        <button type="button" class="fc-dot-btn" id="fcdot6" onclick="sendKey('9')">6</button>
+      </div>
       <div class="fc-hint-box" id="fc-hint">Hint: <span class="fc-hint-braille" id="fc-hint-braille">⠠⠁</span></div>
     </div>
     <div class="fc-status-msg" id="fc-status">Set dots on keypad & press ENTER (#)</div>
+    <div class="fc-actions" style="margin-bottom: 8px;">
+      <button class="fc-btn" style="background:#e8f5e9;color:#2e7d32;" onclick="sendKey('#')">↵ Enter (#)</button>
+      <button class="fc-btn" style="background:#ffebee;color:#c62828;" onclick="if(currentBits > 0) sendKey('D')">⌫ Clear Dots</button>
+    </div>
     <div class="fc-actions">
       <button class="fc-btn" onclick="toggleFlashcardHint()">Toggle Hint</button>
       <button class="fc-btn" onclick="nextFlashcardTarget()">Skip / Next</button>
@@ -1611,10 +1654,10 @@ function renderVirtualLcd(d) {
   const isEspBanner = !isSelection && d.showBrailleLcd && (d.bits || 0) === 0 && raw0 !== raw1;
 
   if (d.showBrailleLcd && !isSelection && !isEspBanner && Array.isArray(d.brailleArray)) {
-    const text = d.fullText || '';
-    const cursor = d.cursor || 0;
+    const text = d.displayText || d.fullText || '';
+    const cursor = (typeof d.displayCursor === 'number') ? d.displayCursor : (d.cursor || 0);
     const len = text.length;
-    const winStart = Math.max(0, Math.min(cursor - 15, Math.max(0, len - 15)));
+    const winStart = Math.max(0, Math.min(cursor - 1, Math.max(0, cursor - 14, len - 15)));
 
     let brailleRow = '';
     for (let i = 0; i < 16; i++) {
@@ -1957,7 +2000,6 @@ function downloadNoteFile(ext) {
 
 /* ---------- FLASHCARD DATASET ---------- */
 const fcDataset = [
-  // Lowercase Letters (Text Indicator: Dots 5-6)
   {ch:'a', bits:1,  prefixBits:48, prefixName:'Text Ind > (⠰)'}, {ch:'b', bits:3,  prefixBits:48, prefixName:'Text Ind > (⠰)'},
   {ch:'c', bits:9,  prefixBits:48, prefixName:'Text Ind > (⠰)'}, {ch:'d', bits:25, prefixBits:48, prefixName:'Text Ind > (⠰)'},
   {ch:'e', bits:17, prefixBits:48, prefixName:'Text Ind > (⠰)'}, {ch:'f', bits:11, prefixBits:48, prefixName:'Text Ind > (⠰)'},
@@ -2325,26 +2367,49 @@ function finishWizardSetup() {
     .catch(() => closeWizardModal());
 }
 
+let fcAutoSubMode = 'text'; // 'text' | 'num' | 'spec'
+let fcPrefixStep = 0;
+
+function isTextCard(obj) {
+  return obj && ((obj.ch >= 'a' && obj.ch <= 'z') || (obj.ch >= 'A' && obj.ch <= 'Z'));
+}
+
+function getRequiredPrefixes(targetObj) {
+  const seq = [];
+  if (isTextCard(targetObj)) {
+    if (fcAutoSubMode !== 'text') {
+      seq.push({ bits: 48, name: 'Text Ind > (⠰)' });
+    }
+    if (targetObj.ch >= 'A' && targetObj.ch <= 'Z') {
+      seq.push({ bits: 32, name: 'Dot 6 / Cap Ind (⠠)' });
+    }
+  } else if (targetObj.prefixBits) {
+    seq.push({ bits: targetObj.prefixBits, name: targetObj.prefixName });
+  }
+  return seq;
+}
+
+let fcAdvancing = false;
+let currentDeviceMode = 0;
+
 function openFlashcardModal() {
   document.getElementById('flashcard-modal').classList.add('active');
   updateBodyScrollLock();
   lastEvaluatedTextLen = currentFullText.length;
   fcPrevHadPrefix = false;
+  fcPrefixStep = 0;
   fcPrevBits = currentBits;
+  fcAdvancing = false;
+  fcAutoSubMode = 'text';
+  updateDotsUI();
   nextFlashcardTarget();
 }
 
-function closeFlashcardModal() {
-  document.getElementById('flashcard-modal').classList.remove('active');
-  updateBodyScrollLock();
-}
-
-function toggleFlashcardHint() {
-  fcShowHint = !fcShowHint;
-  document.getElementById('fc-hint').style.display = fcShowHint ? 'block' : 'none';
-}
-
 function nextFlashcardTarget() {
+  fcAdvancing = false;
+  fcPrevHadPrefix = false;
+  fcPrefixStep = 0;
+
   let nextIdx;
   do {
     nextIdx = Math.floor(Math.random() * fcDataset.length);
@@ -2352,62 +2417,113 @@ function nextFlashcardTarget() {
 
   fcTargetIndex = nextIdx;
   const targetObj = fcDataset[fcTargetIndex];
+  const reqPrefixes = getRequiredPrefixes(targetObj);
 
   document.getElementById('fc-target').innerText = targetObj.ch;
 
   const triggerEl = document.getElementById('fc-trigger-info');
   triggerEl.style.display = 'inline-block';
-  triggerEl.innerText = `AUTO Mode Trigger: ${targetObj.prefixName}`;
-
-  let hintBraille = "";
-  if (targetObj.prefixBits) {
-    hintBraille += String.fromCharCode(0x2800 + targetObj.prefixBits);
+  if (reqPrefixes.length > 0) {
+    triggerEl.innerText = `AUTO Trigger: ${reqPrefixes.map(p => p.name).join(' → ')}`;
+  } else {
+    triggerEl.innerText = 'AUTO Mode: Direct Dots (or Text Ind ⠰)';
   }
+
+  let hintBraille = '';
+  reqPrefixes.forEach(p => {
+    hintBraille += String.fromCharCode(0x2800 + p.bits);
+  });
   hintBraille += String.fromCharCode(0x2800 + targetObj.bits);
   document.getElementById('fc-hint-braille').innerText = hintBraille;
 
   const statusEl = document.getElementById('fc-status');
   if (statusEl) {
-    statusEl.className = 'fc-status-msg';
-    statusEl.innerText = `Enter ${targetObj.prefixName}, then '${targetObj.ch}' & press ENTER (#)`;
+    if (currentDeviceMode !== 0) {
+      statusEl.className = 'fc-status-msg wrong';
+      statusEl.innerText = '⚠️ Switch device to AUTO mode (*) first';
+    } else if (reqPrefixes.length > 0) {
+      statusEl.className = 'fc-status-msg';
+      statusEl.innerText = `Step 1: Enter ${reqPrefixes[0].name} & press ENTER (#)`;
+    } else {
+      statusEl.className = 'fc-status-msg';
+      statusEl.innerText = `Set dots for '${targetObj.ch}' & press ENTER (#)`;
+    }
   }
 }
 
 function checkFlashcardAnswer(d) {
   const modal = document.getElementById('flashcard-modal');
-  if (!modal || !modal.classList.contains('active')) {
-    lastEvaluatedTextLen = d.fullText ? d.fullText.length : 0;
+  const currentLen = d.fullText ? d.fullText.length : 0;
+
+  if (!modal || !modal.classList.contains('active') || fcTargetIndex < 0) {
+    lastEvaluatedTextLen = currentLen;
     fcPrevBits = d.bits || 0;
     return;
   }
 
   const targetObj = fcDataset[fcTargetIndex];
   const statusEl = document.getElementById('fc-status');
-  const currentLen = d.fullText ? d.fullText.length : 0;
+  const reqPrefixes = getRequiredPrefixes(targetObj);
 
-  // Warn if device was manually switched out of AUTO mode (mode 0)
   if (d.mode !== undefined && d.mode !== 0 && statusEl && !statusEl.classList.contains('correct')) {
     statusEl.className = 'fc-status-msg wrong';
     statusEl.innerText = '⚠️ Switch device to AUTO mode (*) for prefix triggers';
+    lastEvaluatedTextLen = currentLen;
+    fcPrevBits = d.bits || 0;
+    return;
   }
 
-  // Detect when a prefix trigger (Dot 6 = 32, # = 60, $ = 56) was just committed
-  if (
-    currentLen === lastEvaluatedTextLen &&
-    fcPrevBits !== 0 &&
-    d.bits === 0 &&
-    targetObj &&
-    targetObj.prefixBits === fcPrevBits &&
-    statusEl
-  ) {
-    statusEl.className = 'fc-status-msg';
-    statusEl.innerText = `✅ Trigger set! Now enter '${targetObj.ch}' dots & press ENTER (#)`;
+  // Detect committed prefix cell (dots cleared without adding a character)
+  if (!fcAdvancing && currentLen === lastEvaluatedTextLen && fcPrevBits !== 0 && (d.bits || 0) === 0 && statusEl) {
+    const expectedPrefix = reqPrefixes[fcPrefixStep];
+    const optionalTextInd = (reqPrefixes.length === 0 && isTextCard(targetObj) && fcPrevBits === 48);
+
+    if (expectedPrefix && fcPrevBits === expectedPrefix.bits) {
+      fcPrefixStep++;
+      fcPrevHadPrefix = (fcPrefixStep === reqPrefixes.length);
+
+      if (fcPrefixStep < reqPrefixes.length) {
+        statusEl.className = 'fc-status-msg';
+        statusEl.innerText = `✅ Step ${fcPrefixStep} set! Next: ${reqPrefixes[fcPrefixStep].name}`;
+      } else {
+        statusEl.className = 'fc-status-msg';
+        statusEl.innerText = `✅ Trigger ready! Now enter '${targetObj.ch}' dots & press ENTER (#)`;
+      }
+    } else if (optionalTextInd) {
+      fcPrevHadPrefix = true;
+      statusEl.className = 'fc-status-msg';
+      statusEl.innerText = `✅ Text Ind set! Now enter '${targetObj.ch}' dots & press ENTER (#)`;
+    } else {
+      fcPrefixStep = 0;
+      fcPrevHadPrefix = false;
+      statusEl.className = 'fc-status-msg wrong';
+      statusEl.innerText = expectedPrefix
+        ? `⚠️ Wrong trigger! Expected ${expectedPrefix.name}`
+        : `⚠️ No trigger needed for '${targetObj.ch}'`;
+    }
+
+    // Track sub-mode change if firmware switched on this indicator
+    if (fcPrevBits === 48) fcAutoSubMode = 'text';
+    else if (fcPrevBits === 60) fcAutoSubMode = 'num';
+    else if (fcPrevBits === 24) fcAutoSubMode = 'spec';
   }
 
-  if (currentLen > lastEvaluatedTextLen) {
-    const typedChar = d.fullText[d.cursor - 1] ? d.fullText[d.cursor - 1] : '';
+  if (!fcAdvancing && currentLen > lastEvaluatedTextLen) {
+    const charIdx = (typeof d.cursor === 'number' && d.cursor > 0) ? d.cursor - 1 : currentLen - 1;
+    const typedChar = d.fullText[charIdx] || '';
+
+    if (typedChar === ' ') {
+      fcAutoSubMode = 'text';
+    }
 
     if (typedChar === targetObj.ch) {
+      if (targetObj.prefixBits === 60) fcAutoSubMode = 'num';
+      else if (targetObj.prefixBits === 24) fcAutoSubMode = 'spec';
+      else fcAutoSubMode = 'text';
+
+      fcAdvancing = true;
+      fcPrevHadPrefix = false;
+      fcPrefixStep = 0;
       fcScore += 10;
       fcStreak += 1;
       document.getElementById('fc-score').innerText = fcScore;
@@ -2422,13 +2538,30 @@ function checkFlashcardAnswer(d) {
       fcStreak = 0;
       document.getElementById('fc-streak').innerText = fcStreak;
       statusEl.className = 'fc-status-msg wrong';
-      statusEl.innerText = `❌ Got '${typedChar}', expected '${targetObj.ch}'`;
+
+      if (fcPrefixStep < reqPrefixes.length) {
+        statusEl.innerText = `❌ Got '${typedChar}' — enter ${reqPrefixes[fcPrefixStep].name} first`;
+      } else {
+        statusEl.innerText = `❌ Got '${typedChar}', expected '${targetObj.ch}'`;
+      }
+      fcPrefixStep = 0;
+      fcPrevHadPrefix = false;
       speakTextUtterance('Try again', true);
     }
   }
 
   lastEvaluatedTextLen = currentLen;
   fcPrevBits = d.bits || 0;
+}
+
+function closeFlashcardModal() {
+  document.getElementById('flashcard-modal').classList.remove('active');
+  updateBodyScrollLock();
+}
+
+function toggleFlashcardHint() {
+  fcShowHint = !fcShowHint;
+  document.getElementById('fc-hint').style.display = fcShowHint ? 'block' : 'none';
 }
 
 function loadSavedWifis() {
@@ -2910,10 +3043,10 @@ function updateVisualSelection(start, end) {
 
 let lastRenderSignature = "";
 
-function renderFullText(text, pos, brailleArr, selStart, selEnd){
+function renderFullText(text, pos, brailleArr, selStart, selEnd, displayText, displayCursor) {
   currentFullText = text;
   currentCursorPos = pos;
-  
+
   if (isSelecting || activeCaretHandle) {
     return;
   }
@@ -2921,8 +3054,11 @@ function renderFullText(text, pos, brailleArr, selStart, selEnd){
   currentSelStart = selStart;
   currentSelEnd = selEnd;
 
+  const dispText = (typeof displayText === 'string') ? displayText : text;
+  const dispPos = (typeof displayCursor === 'number') ? displayCursor : pos;
+
   const brailleSig = Array.isArray(brailleArr) ? brailleArr.join(',') : '';
-  const nextSignature = `${text}|${pos}|${selStart}|${selEnd}|${brailleSig}`;
+  const nextSignature = `${text}|${dispText}|${dispPos}|${selStart}|${selEnd}|${brailleSig}`;
   if (nextSignature === lastRenderSignature) {
     applyTtsHighlightToDom();
     return;
@@ -2932,11 +3068,11 @@ function renderFullText(text, pos, brailleArr, selStart, selEnd){
   const container = document.getElementById('full-text-box');
   const prevScrollTop = container.scrollTop;
   container.innerHTML = '';
-  const len = text.length;
+  const len = dispText.length;
 
   const hasRange = selStart !== selEnd && selStart < selEnd;
   const toolbar = document.getElementById('selection-toolbar');
-  
+
   if (toolbar) {
     if (hasRange) {
       toolbar.classList.add('active');
@@ -2946,14 +3082,17 @@ function renderFullText(text, pos, brailleArr, selStart, selEnd){
     }
   }
 
-  for(let i = 0; i <= len; i++){
+  // Map each expanded display cell back to its raw fullText index
+  let rawIdx = 0;
+  for (let i = 0; i <= len; i++) {
     const pairDiv = document.createElement('div');
     pairDiv.className = 'char-pair';
-    pairDiv.setAttribute('data-idx', i);
+    const mappedRawIdx = Math.min(rawIdx, text.length);
+    pairDiv.setAttribute('data-idx', mappedRawIdx);
 
-    if (hasRange && i >= selStart && i < selEnd) {
+    if (hasRange && mappedRawIdx >= selStart && mappedRawIdx < selEnd) {
       pairDiv.classList.add('selected');
-    } else if (i === pos && !hasRange) {
+    } else if (i === dispPos && !hasRange) {
       pairDiv.classList.add('cursor-here');
     }
 
@@ -2962,21 +3101,43 @@ function renderFullText(text, pos, brailleArr, selStart, selEnd){
     const subBraille = document.createElement('div');
     subBraille.className = 'sub-braille';
 
-    if(i < len){
-      let ch = text[i];
-      topChar.innerText = (ch === ' ') ? '\u00A0' : ch;
-      let bits = (brailleArr && brailleArr[i] !== undefined) ? brailleArr[i] : 0;
+    if (i < len) {
+      const ch = dispText[i];
+      const bits = (brailleArr && brailleArr[i] !== undefined) ? brailleArr[i] : 0;
+
+      let triggerMeta = null;
+      if (ch === '^' && bits === 32) {
+        triggerMeta = { label: 'CAP', cls: 'trig-cap', tip: 'Capital Indicator (Dot 6)' };
+      } else if (ch === '#' && bits === 60) {
+        triggerMeta = { label: 'NUM', cls: 'trig-num', tip: 'Numeric Indicator (Dots 3-4-5-6)' };
+      } else if (ch === '>' && bits === 48) {
+        triggerMeta = { label: 'TXT', cls: 'trig-text', tip: 'Grade 1 / Text Indicator (Dots 5-6)' };
+      } else if ((ch === '$' || ch === '-') && (bits === 8 || bits === 16 || bits === 24 || bits === 40 || bits === 56)) {
+        triggerMeta = { label: 'SYM', cls: 'trig-spec', tip: 'Symbol Prefix Indicator' };
+      }
+
+      if (triggerMeta) {
+        pairDiv.classList.add('is-trigger', triggerMeta.cls);
+        pairDiv.title = triggerMeta.tip;
+        topChar.innerText = triggerMeta.label;
+      } else {
+        topChar.innerText = (ch === ' ') ? '\u00A0' : ch;
+        if (rawIdx < text.length) {
+          rawIdx++;
+        }
+      }
       subBraille.innerText = bits > 0 ? String.fromCharCode(0x2800 + bits) : '\u2800';
     } else {
       topChar.innerText = '\u00A0';
       subBraille.innerText = '\u2800';
     }
+
     pairDiv.appendChild(topChar);
     pairDiv.appendChild(subBraille);
 
-    pairDiv.addEventListener('mousedown', (e) => { e.preventDefault(); startSelection(i); });
-    pairDiv.addEventListener('mouseenter', () => { if (isSelecting) updateSelection(i); });
-    
+    pairDiv.addEventListener('mousedown', (e) => { e.preventDefault(); startSelection(mappedRawIdx); });
+    pairDiv.addEventListener('mouseenter', () => { if (isSelecting) updateSelection(mappedRawIdx); });
+
     container.appendChild(pairDiv);
   }
 
@@ -4108,8 +4269,11 @@ function updateDotsUI() {
   const dots = [1, 2, 4, 8, 16, 32];
   const btnMap = [1, 2, 3, 4, 5, 6];
   dots.forEach((bit, idx) => {
+    const active = Boolean(bit & bitsVal);
     const el = document.getElementById('vdot' + btnMap[idx]);
-    if (el) (bit & bitsVal) ? el.classList.add('active') : el.classList.remove('active');
+    const fcEl = document.getElementById('fcdot' + btnMap[idx]);
+    if (el) active ? el.classList.add('active') : el.classList.remove('active');
+    if (fcEl) active ? fcEl.classList.add('active') : fcEl.classList.remove('active');
   });
   document.getElementById('bit-val').innerText = '0b' + bitsVal.toString(2).padStart(6, '0');
   document.getElementById('dec-val').innerText = bitsVal;
@@ -4248,6 +4412,10 @@ function updateState(d){
     handleLiveTtsFeedback(d);
   }
 
+  if (d.mode !== undefined) {
+    currentDeviceMode = d.mode;
+  }
+
   if (!ttsSyncLcdCursor && !lcdCursorSyncInFlight) {
     renderVirtualLcd(d);
   }
@@ -4288,7 +4456,15 @@ function updateState(d){
     }
   }
   
-  renderFullText(d.fullText || "", d.cursor || 0, d.brailleArray || [], d.selStart || 0, d.selEnd || 0);
+  renderFullText(
+    d.fullText || "",
+    d.cursor || 0,
+    d.brailleArray || [],
+    d.selStart || 0,
+    d.selEnd || 0,
+    d.displayText,
+    d.displayCursor
+  );
 
   if (d.bootId !== undefined) {
     if (currentBootId === null) {

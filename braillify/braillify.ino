@@ -15,7 +15,7 @@
 #include <HTTPUpdate.h>
 #include <HTTPClient.h>
 #include <vector>
-#define FIRMWARE_VERSION "1.0.8.0"
+#define FIRMWARE_VERSION "1.0.8.2"
 
 Preferences prefs;
 uint32_t bootId = 0;
@@ -41,6 +41,11 @@ byte pendingSymbolPrefix = 0;
 
 String lcdBannerLine0 = "";
 String lcdBannerLine1 = "";
+
+struct BrailleDisplayCell {
+  char ch;
+  uint8_t bits;
+};
 
 byte wifiIcon[8] = {
   0b00000,
@@ -179,6 +184,7 @@ const unsigned long hashDebounceTime = 250;
 
 enum Mode { AUTO, TEXT, NUMBER, SPECIAL };
 Mode currentMode = AUTO;
+Mode autoSubMode = TEXT;
 
 // Note Frequencies
 #define C 2093
@@ -351,6 +357,119 @@ String brailleToText(byte b) {
   return "~";
 }
 
+int buildBrailleDisplayStream(std::vector<BrailleDisplayCell>& out, int& mappedCursor) {
+  out.clear();
+  mappedCursor = 0;
+  int len = fullBuffer.length();
+  bool inNumber = false;
+  bool inCapsWord = false;
+
+  auto pushCell = [&](char ch, uint8_t bits) {
+    out.push_back({ch, bits});
+  };
+
+  for (int i = 0; i < len; i++) {
+    if (i == cursorPos) mappedCursor = out.size();
+
+    char c = fullBuffer[i];
+    uint8_t baseBits = fullBufferBraille[i];
+
+    if (c == ' ') {
+      inNumber = false;
+      inCapsWord = false;
+      pushCell(' ', 0);
+      continue;
+    }
+
+    bool isUpper = (c >= 'A' && c <= 'Z');
+    bool isLower = (c >= 'a' && c <= 'z');
+    bool isDigit = (c >= '0' && c <= '9');
+
+    // 1. Numeric indicator (Dots 3-4-5-6 = 60)
+    if (isDigit) {
+      if (!inNumber) {
+        pushCell('#', 60);
+        inNumber = true;
+      }
+      inCapsWord = false;
+      pushCell(c, baseBits);
+      continue;
+    } else if (inNumber) {
+      // UEB: letters a-j right after digits need Grade 1 indicator (Dots 5-6 = 48)
+      if ((c >= 'a' && c <= 'j') || (c >= 'A' && c <= 'J')) {
+        pushCell('>', 48);
+      }
+      inNumber = false;
+    }
+
+    // 2. Capitalization indicator (Dot 6 = 32, or 32+32 for ALL-CAPS word)
+    if (isUpper) {
+      if (!inCapsWord) {
+        bool nextIsUpper = (i + 1 < len && fullBuffer[i + 1] >= 'A' && fullBuffer[i + 1] <= 'Z');
+        if (nextIsUpper) {
+          pushCell('^', 32);
+          pushCell('^', 32);
+          inCapsWord = true;
+        } else {
+          pushCell('^', 32);
+        }
+      }
+      pushCell(c, baseBits);
+      continue;
+    } else if (isLower && inCapsWord) {
+      // Capitals terminator mid-word
+      pushCell('>', 48);
+      inCapsWord = false;
+    } else if (!isLower) {
+      inCapsWord = false;
+    }
+
+    // 3. Special / two-cell UEB symbol prefixes
+    uint8_t symPrefix = 0;
+    if (c == '<' || c == '>' || c == '@') symPrefix = 8;
+    else if (c == '(' || c == ')' || c == '+' || c == '=' || c == '*') symPrefix = 16;
+    else if (c == '[' || c == ']' || c == '_' || c == '%') symPrefix = 40;
+    else if (c == '{' || c == '}' || c == '\\' || c == '#' || c == '$' || c == '&') symPrefix = 56;
+
+    if (symPrefix != 0) {
+      pushCell('$', symPrefix);
+    }
+
+    pushCell(c, baseBits);
+  }
+
+  if (cursorPos >= len) mappedCursor = out.size();
+
+  // 4. Show active/pending trigger right at the cursor before the next character is entered
+  auto insertPendingAtCursor = [&](char ch, uint8_t bits) {
+    out.insert(out.begin() + mappedCursor, {ch, bits});
+    mappedCursor++;
+  };
+
+  if (pendingSymbolPrefix != 0) {
+    char ind = (pendingSymbolPrefix == 40 || pendingSymbolPrefix == 24) ? '-' : '$';
+    insertPendingAtCursor(ind, pendingSymbolPrefix);
+  } else if (nextNumber || numberLock || (currentMode == AUTO && autoSubMode == NUMBER && !inNumber)) {
+    insertPendingAtCursor('#', 60);
+    if (numberLock) insertPendingAtCursor('#', 60);
+  } else if (nextSpecial || specialLock || (currentMode == AUTO && autoSubMode == SPECIAL)) {
+    insertPendingAtCursor('$', 56);
+    if (specialLock) insertPendingAtCursor('$', 56);
+  } else if (nextText || textLock) {
+    insertPendingAtCursor('>', 48);
+    if (textLock) insertPendingAtCursor('>', 48);
+  }
+
+  if (capsLock) {
+    insertPendingAtCursor('^', 32);
+    insertPendingAtCursor('^', 32);
+  } else if (nextCapital) {
+    insertPendingAtCursor('^', 32);
+  }
+
+  return out.size();
+}
+
 String escapeJsonString(String src) {
   src.replace("\\", "\\\\");
   src.replace("\"", "\\\"");
@@ -420,6 +539,22 @@ String brailleToChar(byte bits, bool commitState = true) {
   // Dot 3-4-5-6 (Number Indicator)
   if (pattern == 60) {
     if (!commitState) return "#";
+    if (currentMode == AUTO) {
+      autoSubMode = NUMBER;
+      numPressedOnce = false;
+      nextNumber = false;
+      numberLock = false;
+      nextSpecial = false;
+      specialLock = false;
+      specialPressedOnce = false;
+      nextText = false;
+      textLock = false;
+      textPressedOnce = false;
+      pendingSymbolPrefix = 0;
+      clearTempIndicator();
+      updateLCDMode();
+      return "";
+    }
     if (numPressedOnce) {
       numberLock = true;
       nextNumber = false;
@@ -439,6 +574,22 @@ String brailleToChar(byte bits, bool commitState = true) {
   // Special Indicator (Dots 4-5-6)
   if (pattern == 56) {
     if (!commitState) return "$";
+    if (currentMode == AUTO) {
+      autoSubMode = SPECIAL;
+      specialPressedOnce = false;
+      nextSpecial = false;
+      specialLock = false;
+      nextNumber = false;
+      numberLock = false;
+      numPressedOnce = false;
+      nextText = false;
+      textLock = false;
+      textPressedOnce = false;
+      pendingSymbolPrefix = 56;
+      clearTempIndicator();
+      updateLCDMode();
+      return "";
+    }
     if (specialPressedOnce) {
       specialLock = true;
       nextSpecial = false;
@@ -457,30 +608,49 @@ String brailleToChar(byte bits, bool commitState = true) {
   }
   if (commitState && pattern != 56) specialPressedOnce = false;
 
-  // Text Indicator (Dots 5-6)
-  if (pattern == 48 && !nextSpecial && !specialLock && currentMode != SPECIAL) {
-    if (currentMode == NUMBER || nextNumber || numberLock) {
+  // Text / Grade 1 Indicator (Dots 5-6)
+  if (pattern == 48) {
+    if (currentMode == AUTO && autoSubMode != TEXT) {
       if (!commitState) return ">";
-      if (textPressedOnce) {
-        textLock = true;
-        nextText = false;
-        textPressedOnce = false;
-        showTempIndicator('>', 2);
-        return "";
-      } else {
-        textPressedOnce = true;
-        nextText = true;
-        textLock = false;
-        showTempIndicator('>', 1);
-        return "";
-      }
+      autoSubMode = TEXT;
+      textPressedOnce = false;
+      nextText = false;
+      textLock = false;
+      nextNumber = false;
+      numberLock = false;
+      numPressedOnce = false;
+      nextSpecial = false;
+      specialLock = false;
+      specialPressedOnce = false;
+      pendingSymbolPrefix = 0;
+      clearTempIndicator();
+      updateLCDMode();
+      return "";
     }
-    if (!commitState) return ">";
-    return ">";
+    if (!nextSpecial && !specialLock && currentMode != SPECIAL) {
+      if (currentMode == NUMBER || nextNumber || numberLock) {
+        if (!commitState) return ">";
+        if (textPressedOnce) {
+          textLock = true;
+          nextText = false;
+          textPressedOnce = false;
+          showTempIndicator('>', 2);
+          return "";
+        } else {
+          textPressedOnce = true;
+          nextText = true;
+          textLock = false;
+          showTempIndicator('>', 1);
+          return "";
+        }
+      }
+      if (!commitState) return ">";
+      return ">";
+    }
   }
   if (commitState && pattern != 48) textPressedOnce = false;
 
-  // 1. Resolve two-cell UEB symbols ([], {}, <>, etc.)
+  // 1. Resolve two-cell UEB symbols ([], {}, <>, (), etc.)
   if (pendingSymbolPrefix != 0) {
     uint8_t usedPrefix = pendingSymbolPrefix;
     if (commitState) {
@@ -497,24 +667,22 @@ String brailleToChar(byte bits, bool commitState = true) {
     }
   }
 
-  if (pattern == 8 || pattern == 24 || pattern == 40) {
-    char ind = (pattern == 40 || pattern == 24) ? '-' : '^';
-    if (!commitState) return String(ind);
-    pendingSymbolPrefix = pattern;
-    showTempIndicator(ind, 1);
-    return "";
-  }
-
-  // 2. Determine active decoding mode (AUTO stays persistent across characters)
-  Mode activeMode = currentMode;
+  // 2. Determine active decoding mode (AUTO uses persistent autoSubMode defaulting to TEXT)
+  Mode activeMode = (currentMode == AUTO) ? autoSubMode : currentMode;
   if (nextNumber || numberLock) {
     activeMode = NUMBER;
   } else if (nextSpecial || specialLock) {
     activeMode = SPECIAL;
   } else if (nextText || textLock) {
     activeMode = TEXT;
-  } else if (activeMode == AUTO) {
-    activeMode = TEXT; // Default in AUTO mode is normal text without needing a trigger
+  }
+
+  if (pattern == 8 || pattern == 24 || pattern == 40 || (activeMode == SPECIAL && pattern == 16)) {
+    char ind = (pattern == 40 || pattern == 24) ? '-' : '^';
+    if (!commitState) return String(ind);
+    pendingSymbolPrefix = pattern;
+    showTempIndicator(ind, 1);
+    return "";
   }
 
   // 3. Consume single-shot triggers on commit without overwriting AUTO mode
@@ -545,10 +713,27 @@ String brailleToChar(byte bits, bool commitState = true) {
   }
 
   if (activeMode == TEXT) {
-    out = brailleToText(pattern);
-    // UEB rule: "ing" (44) cannot stand alone or start a word; treat as '+' or require preceding letter
-    if (pattern == 44 && (fullBuffer.length() == 0 || cursorPos == 0 || fullBuffer[cursorPos - 1] == ' ')) {
-      out = "+";
+    bool atWordStart = (fullBuffer.length() == 0 || cursorPos == 0 || fullBuffer[cursorPos - 1] == ' ');
+    if (pattern == 4 && !(nextCapital || capsLock)) {
+      out = "'"; // UEB apostrophe (dot 3)
+    } else if (pattern == 36) {
+      out = "-"; // UEB hyphen (dots 3-6)
+    } else if (atWordStart && pattern == 2) {
+      out = ","; // Comma at start/standalone
+    } else if (atWordStart && pattern == 18) {
+      out = ":"; // Colon at start/standalone
+    } else if (atWordStart && pattern == 22) {
+      out = "!"; // Exclamation mark at start/standalone (ff cannot start a word in UEB)
+    } else if (atWordStart && pattern == 50) {
+      out = "."; // Period at start/standalone (dd cannot start a word in UEB)
+    } else if (!atWordStart && pattern == 38) {
+      out = "?"; // Question mark attached to end of word ("his" must stand alone in UEB)
+    } else if (!atWordStart && pattern == 52) {
+      out = "\""; // Closing quote attached to end of word ("was" must stand alone in UEB)
+    } else if (pattern == 44 && atWordStart) {
+      out = "+"; // "ing" cannot start a word or stand alone in UEB
+    } else {
+      out = brailleToText(pattern);
     }
   } else if (activeMode == SPECIAL) {
     String s = specialFromBraille(pattern);
@@ -556,11 +741,26 @@ String brailleToChar(byte bits, bool commitState = true) {
     else out = brailleToText(pattern);
   } else if (activeMode == NUMBER) {
     char n = brailleToNumber(pattern);
-    if (n != '?') out = String(n);
-    else {
-      String s = specialFromBraille(pattern);
-      if (s != "0") out = String(s);
-      else out = brailleToText(pattern);
+    if (n != '?') {
+      out = String(n);
+    } else if (pattern == 50) {
+      out = "."; // UEB decimal point
+    } else if (pattern == 2) {
+      out = ","; // UEB numeric comma
+    } else if (pattern == 12) {
+      out = "/"; // UEB fraction slash
+    } else if (pattern == 36) {
+      out = "-"; // UEB numeric hyphen/minus
+    } else if (pattern == 22) {
+      out = "+";
+    } else if (pattern == 54) {
+      out = "=";
+    } else if (pattern == 35) {
+      out = "(";
+    } else if (pattern == 28) {
+      out = ")";
+    } else {
+      out = "~";
     }
   }
 
@@ -612,8 +812,8 @@ int getLcdCursor() {
 }
 
 void scrollWindow() {
-  if (cursorPos < windowStart) windowStart = cursorPos;
-  if (cursorPos >= windowStart + 16) windowStart = cursorPos - 15;
+  if (cursorPos < windowStart + 1) windowStart = cursorPos - 1;
+  if (cursorPos >= windowStart + 15) windowStart = cursorPos - 14;
   if (windowStart < 0) windowStart = 0;
 }
 
@@ -805,53 +1005,70 @@ void redrawLCDLine() {
   lcdBannerLine1 = "";
 
   if (showBrailleLcd && !hasSelection()) {
-    // Row 0: 16-char text window
+    std::vector<BrailleDisplayCell> stream;
+    int dispCursor = 0;
+    buildBrailleDisplayStream(stream, dispCursor);
+
+    if (brailleBits > 0) {
+      stream.insert(stream.begin() + dispCursor, {'_', brailleBits});
+    }
+
+    int dispStart = windowStart;
+    if (dispCursor < dispStart + 1) dispStart = dispCursor - 1;
+    if (dispCursor >= dispStart + 15) dispStart = dispCursor - 14;
+    if (dispStart < 0) dispStart = 0;
+
+    // Row 0: 16-char text + trigger window
     lcd.setCursor(0, 0);
     String topLine = "";
+    uint8_t rowBits[16];
     for (int i = 0; i < 16; i++) {
-      int idx = windowStart + i;
-      if (idx < (int)fullBuffer.length()) topLine += fullBuffer[idx];
-      else if (idx == cursorPos && brailleBits > 0) topLine += '_';
-      else topLine += ' ';
+      int idx = dispStart + i;
+      if (idx < (int)stream.size()) {
+        topLine += stream[idx].ch;
+        rowBits[i] = stream[idx].bits;
+      } else {
+        topLine += ' ';
+        rowBits[i] = 0;
+      }
     }
     lcd.print(topLine);
 
-    // Row 1: 6-dot Braille cells (uses CGRAM slots 0..7)
-    lcd.setCursor(0, 1);
+    // Prioritize 8 hardware CGRAM slots around the cursor
     uint8_t usedBits[8];
     int slotCount = 0;
+    int curCol = constrain(dispCursor - dispStart, 0, 15);
 
+    auto assignSlot = [&](uint8_t bits) {
+      if (bits == 0 || slotCount >= 8) return;
+      for (int s = 0; s < slotCount; s++) {
+        if (usedBits[s] == bits) return;
+      }
+      uint8_t glyph[8];
+      buildBrailleGlyph(bits, glyph);
+      lcd.createChar(slotCount, glyph);
+      usedBits[slotCount++] = bits;
+    };
+
+    for (int i = curCol; i >= 0; i--) assignSlot(rowBits[i]);
+    for (int i = curCol + 1; i < 16; i++) assignSlot(rowBits[i]);
+
+    // Row 1: 6-dot Braille patterns
     for (int i = 0; i < 16; i++) {
-      int idx = windowStart + i;
-      uint8_t bits = 0;
-
-      if (idx < (int)fullBuffer.length()) bits = fullBufferBraille[idx];
-      else if (idx == cursorPos && brailleBits > 0) bits = brailleBits;
-
+      uint8_t bits = rowBits[i];
+      lcd.setCursor(i, 1);
       if (bits == 0) {
-        lcd.setCursor(i, 1);
         lcd.print(' ');
         continue;
       }
-
       int slot = -1;
       for (int s = 0; s < slotCount; s++) {
         if (usedBits[s] == bits) { slot = s; break; }
       }
-
-      if (slot == -1 && slotCount < 8) {
-        uint8_t glyph[8];
-        buildBrailleGlyph(bits, glyph);
-        slot = slotCount;
-        lcd.createChar(slot, glyph);
-        usedBits[slotCount++] = bits;
-      }
-
-      lcd.setCursor(i, 1);
       if (slot != -1) lcd.write((uint8_t)slot);
       else lcd.print((bits & (bits - 1)) ? ':' : '.');
     }
-    lcd.setCursor(getLcdCursor(), 0);
+    lcd.setCursor(curCol, 0);
   } else if (hasSelection()) {
     int lcdCur = cursorPos - windowStart;
     if (selectStart >= windowStart && selectStart <= cursorPos) lcdCur++;
@@ -959,6 +1176,7 @@ void cycleMode() {
   else if (currentMode == NUMBER) currentMode = AUTO;
   else currentMode = AUTO;
 
+  autoSubMode = TEXT;
   nextCapital = false; capsLock = false; dot6PressedOnce = false;
   nextNumber = false; numberLock = false; numPressedOnce = false;
   nextSpecial = false; specialLock = false; specialPressedOnce = false;
@@ -976,7 +1194,11 @@ void updateLCDMode() {
   }
   lcd.setCursor(0,0);
   switch(currentMode) {
-    case AUTO:    lcd.print("Mode: Auto     "); break;
+    case AUTO:
+      if (autoSubMode == NUMBER)       lcd.print("Mode:Auto (num)");
+      else if (autoSubMode == SPECIAL) lcd.print("Mode:Auto (spe)");
+      else                             lcd.print("Mode: Auto     ");
+      break;
     case TEXT:    lcd.print("Mode: Text     "); break;
     case NUMBER:  lcd.print("Mode: Number   "); break;
     case SPECIAL: lcd.print("Mode: Special  "); break;
@@ -1307,6 +1529,7 @@ void recomputeBufferBraille() {
     int coreLen = coreEnd - coreStart;
     if (coreLen <= 0) continue;
 
+    bool hasAdjacentPunct = (coreStart > wStart || coreEnd < wEnd);
     String lowerWord = fullBuffer.substring(coreStart, coreEnd);
     lowerWord.toLowerCase();
 
@@ -1338,6 +1561,12 @@ void recomputeBufferBraille() {
               break;
             }
           } else if (lowerWord == fullWord) {
+            // UEB Rule 10.6.1: Lower wordsigns (be, enough, his, was, were) cannot touch punctuation
+            bool isLowerWordsign = (fullWord == "be" || fullWord == "enough" ||
+                                    fullWord == "his" || fullWord == "was" || fullWord == "were");
+            if (isLowerWordsign && hasAdjacentPunct) {
+              continue;
+            }
             cellCount = encodeUebAbbrToCells(uebContractions[c].letters, prefixDots, cells, 16);
             break;
           }
@@ -1374,7 +1603,6 @@ void recomputeBufferBraille() {
 }
 
 void handleSpaceKeyDirect() {
-    if (contractionMode == 2) return; // Grade 1: Uncontracted spelling
     if (fullBuffer.length() == 0 || cursorPos == 0) return;
 
     int wordStart = cursorPos - 1;
@@ -1384,6 +1612,47 @@ void handleSpaceKeyDirect() {
     wordStart++;
 
     if (cursorPos <= wordStart) return;
+
+    // UEB rule: opening quote (cell 52) at start of word when followed by letters ("washello" -> "\"hello")
+    if (cursorPos - wordStart > 3 && fullBufferBraille[wordStart] == 52) {
+        String prefixCheck = fullBuffer.substring(wordStart, wordStart + 3);
+        prefixCheck.toLowerCase();
+        if (prefixCheck == "was") {
+            pushUndoState();
+            int oldTailLen = fullBuffer.length() - (wordStart + 3);
+            if (oldTailLen > 0 && wordStart + 1 + oldTailLen < MAX_BUFFER) {
+                memmove(&fullBufferBraille[wordStart + 1], &fullBufferBraille[wordStart + 3], oldTailLen * sizeof(fullBufferBraille[0]));
+            }
+            fullBuffer = fullBuffer.substring(0, wordStart) + "\"" + fullBuffer.substring(wordStart + 3);
+            fullBufferBraille[wordStart] = 52;
+            cursorPos -= 2;
+        }
+    }
+
+    // UEB rule: middle-only lower groupsigns (ff, dd, ea, bb, cc) at the end of a word become punctuation (!, ., ,, ;, :)
+    if (cursorPos - wordStart > 2) {
+        byte endCell = fullBufferBraille[cursorPos - 1];
+        char endPunct = 0;
+        if (endCell == 22 && fullBuffer.substring(cursorPos - 2, cursorPos).equalsIgnoreCase("ff")) endPunct = '!';
+        else if (endCell == 50 && fullBuffer.substring(cursorPos - 2, cursorPos).equalsIgnoreCase("dd")) endPunct = '.';
+        else if (endCell == 2 && fullBuffer.substring(cursorPos - 2, cursorPos).equalsIgnoreCase("ea")) endPunct = ',';
+        else if (endCell == 6 && fullBuffer.substring(cursorPos - 2, cursorPos).equalsIgnoreCase("bb")) endPunct = ';';
+        else if (endCell == 18 && fullBuffer.substring(cursorPos - 2, cursorPos).equalsIgnoreCase("cc")) endPunct = ':';
+
+        if (endPunct != 0) {
+            pushUndoState();
+            int oldTailLen = fullBuffer.length() - cursorPos;
+            int newCursor = cursorPos - 1;
+            if (oldTailLen > 0 && newCursor + oldTailLen < MAX_BUFFER) {
+                memmove(&fullBufferBraille[newCursor], &fullBufferBraille[cursorPos], oldTailLen * sizeof(fullBufferBraille[0]));
+            }
+            fullBuffer = fullBuffer.substring(0, cursorPos - 2) + String(endPunct) + fullBuffer.substring(cursorPos);
+            fullBufferBraille[cursorPos - 2] = endCell;
+            cursorPos = newCursor;
+        }
+    }
+
+    if (contractionMode == 2) return; // Grade 1: Uncontracted spelling
 
     String targetWord = fullBuffer.substring(wordStart, cursorPos);
     String lowerWord = targetWord;
@@ -1574,7 +1843,7 @@ void handleApiSaveSecurity() {
     return;
   }
 
-  String targetPin = server.hasArg("newPin") ? server.arg("newPin") : (server.hasArg("pin") ? server.arg("pin") : "");
+  String targetPin = server.hasArg("newPin") ? server.arg("newPin") : (server.arg("pin") ? server.arg("pin") : "");
 
   if (targetPin.length() == 4 && server.hasArg("secQ") && server.hasArg("secA")) {
     if (saveSecurityPreferences(targetPin, server.arg("secQ"), server.arg("secA"))) {
@@ -1642,7 +1911,22 @@ void handleApiInsert() {
 
       fullBuffer = fullBuffer.substring(0, cursorPos) + incoming + fullBuffer.substring(cursorPos);
       cursorPos += insertLen;
-      recomputeBufferBraille();
+      if (server.hasArg("cells") && server.arg("cells").length() > 0) {
+        for (int i = 0; i < fullBuffer.length() && i < MAX_BUFFER; i++) {
+          fullBufferBraille[i] = charToBraille(fullBuffer[i]);
+        }
+        String csv = server.arg("cells");
+        int idx = 0, start = 0;
+        while (idx < fullBuffer.length() && start <= (int)csv.length()) {
+          int comma = csv.indexOf(',', start);
+          String token = (comma == -1) ? csv.substring(start) : csv.substring(start, comma);
+          fullBufferBraille[idx++] = (byte)(token.toInt() & 0x3F);
+          if (comma == -1) break;
+          start = comma + 1;
+        }
+      } else {
+        recomputeBufferBraille();
+      }
 
       clearSelection();
       scrollWindow();
@@ -2188,11 +2472,22 @@ void handleApiSetText() {
 
     clearSelection();
 
-    for (int i = 0; i < fullBuffer.length() && i < MAX_BUFFER; i++) {
-      fullBufferBraille[i] = charToBraille(fullBuffer[i]);
+    if (server.hasArg("cells") && server.arg("cells").length() > 0) {
+      for (int i = 0; i < fullBuffer.length() && i < MAX_BUFFER; i++) {
+        fullBufferBraille[i] = charToBraille(fullBuffer[i]);
+      }
+      String csv = server.arg("cells");
+      int idx = 0, start = 0;
+      while (idx < fullBuffer.length() && start <= (int)csv.length()) {
+        int comma = csv.indexOf(',', start);
+        String token = (comma == -1) ? csv.substring(start) : csv.substring(start, comma);
+        fullBufferBraille[idx++] = (byte)(token.toInt() & 0x3F);
+        if (comma == -1) break;
+        start = comma + 1;
+      }
+    } else {
+      recomputeBufferBraille();
     }
-    recomputeBufferBraille();
-
     scrollWindow();
     redrawLCDLine();
   }
@@ -2293,6 +2588,7 @@ void handleApiPower() {
 
 void handleApiReboot() {
   server.send(200, "application/json", "{\"status\":\"ESP32 is rebooting...\"}");
+  wakeLcdOnActivity();
   showLcdBanner("Braillify is   ", "Rebooting...", 2000);
   shutdownTone();
   smartDelay(1000);
@@ -2318,10 +2614,14 @@ void getSystemStateJson(String &jsonOut) {
     if (line0.length() > 16) line0 = line0.substring(0, 16);
   } else {
     switch(currentMode) {
-      case AUTO:    line0 = "Mode: Auto     "; break;
-      case TEXT:    line0 = "Mode: Text     "; break;
-      case NUMBER:  line0 = "Mode: Number   "; break;
-      case SPECIAL: line0 = "Mode: Special  "; break;
+      case AUTO:
+        if (autoSubMode == NUMBER)       line0 = "Mode: Auto (num)";
+        else if (autoSubMode == SPECIAL) line0 = "Mode: Auto (spe)";
+        else                             line0 = "Mode: Auto      ";
+        break;
+      case TEXT:    line0 = "Mode: Text      "; break;
+      case NUMBER:  line0 = "Mode: Number    "; break;
+      case SPECIAL: line0 = "Mode: Special   "; break;
     }
   }
 
@@ -2349,12 +2649,19 @@ void getSystemStateJson(String &jsonOut) {
   safeFullText.replace("\\", "\\\\");
   safeFullText.replace("\"", "\\\"");
 
+  std::vector<BrailleDisplayCell> dispStream;
+  int dispCursor = 0;
+  buildBrailleDisplayStream(dispStream, dispCursor);
+
+  String dispText = "";
   String jsonBrailleArray = "[";
   jsonBrailleArray.reserve(1024);
-  int len = fullBuffer.length();
-  for(int i = 0; i < len; i++) {
-    jsonBrailleArray += String(fullBufferBraille[i]);
-    if(i < len - 1) jsonBrailleArray += ",";
+  for (size_t i = 0; i < dispStream.size(); i++) {
+    char c = dispStream[i].ch;
+    if (c == '\\' || c == '"') dispText += '\\';
+    dispText += c;
+    jsonBrailleArray += String(dispStream[i].bits);
+    if (i + 1 < dispStream.size()) jsonBrailleArray += ",";
   }
   jsonBrailleArray += "]";
 
@@ -2375,6 +2682,7 @@ void getSystemStateJson(String &jsonOut) {
   jsonOut += "\"hasPin\":" + String(devicePin.length() == 4 ? "true" : "false") + ",";
   jsonOut += "\"bits\":" + String(brailleBits) + ",";
   jsonOut += "\"mode\":" + String((int)currentMode) + ",";
+  jsonOut += "\"autoSubMode\":" + String((int)autoSubMode) + ",";
   jsonOut += "\"cursor\":" + String(cursorPos) + ",";
   jsonOut += "\"windowStart\":" + String(windowStart) + ",";
   jsonOut += "\"selStart\":" + String(selectStart) + ",";
@@ -2385,6 +2693,8 @@ void getSystemStateJson(String &jsonOut) {
   jsonOut += "\"lcd0\":\"" + line0 + "\",";
   jsonOut += "\"lcd1\":\"" + line1 + "\",";
   jsonOut += "\"fullText\":\"" + safeFullText + "\",";
+  jsonOut += "\"displayText\":\"" + dispText + "\",";
+  jsonOut += "\"displayCursor\":" + String(dispCursor) + ",";
   jsonOut += "\"brailleArray\":" + jsonBrailleArray + ",";
   jsonOut += "\"wifiStatus\":\"" + wifiStatusMsg + "\",";
   jsonOut += "\"wifiConnected\":" + String(connected ? "true" : "false") + ",";
@@ -2396,7 +2706,6 @@ void getSystemStateJson(String &jsonOut) {
   jsonOut += "\"feedbackMode\":" + String((int)feedbackMode) + ",";
   jsonOut += "\"autoUpdate\":" + String(autoUpdateOnBoot ? "true" : "false") + ",";
   jsonOut += "\"showBrailleLcd\":" + String(showBrailleLcd ? "true" : "false") + ",";
-  jsonOut += "\"ttsMode\":" + String(ttsMode) + ",";
   jsonOut += "\"ttsLang\":\"" + escapeJsonString(ttsLang) + "\",";
   jsonOut += "\"readAloudSeq\":" + String(readAloudSeq);
   jsonOut += "}";
@@ -2474,6 +2783,7 @@ void handleApiSetCursor() {
 void updateFirmwareFromGitHub(const String& binUrl) {
   if (WiFi.status() != WL_CONNECTED) {
     lcd.clear();
+    wakeLcdOnActivity();
     showLcdBanner(" Connect to     ", " internet first ", 2000);
     errorTone();
     updateLCDMode();
@@ -2517,6 +2827,7 @@ void updateFirmwareFromGitHub(const String& binUrl) {
     lcd.print(" Date! (v" FIRMWARE_VERSION ") ");
     sound(2000, 100);
     smartDelay(2500);
+    wakeLcdOnActivity();
     scrollWindow();
     redrawLCDLine();
     updateLCDMode();
@@ -2553,12 +2864,14 @@ void updateFirmwareFromGitHub(const String& binUrl) {
       lcd.print(httpUpdate.getLastError());
       lcd.print(" ");
       errorTone();
+      wakeLcdOnActivity();
       smartDelay(3000);
       break;
 
     case HTTP_UPDATE_NO_UPDATES:
       lcd.clear();
       lcd.setCursor(0, 0);
+      wakeLcdOnActivity();
       lcd.print(" No New Version ");
       smartDelay(2000);
       break;
@@ -2566,6 +2879,7 @@ void updateFirmwareFromGitHub(const String& binUrl) {
     case HTTP_UPDATE_OK:
       lcd.clear();
       lcd.setCursor(0, 0);
+      wakeLcdOnActivity();
       lcd.print(" Update Success!");
       lcd.setCursor(0, 1);
       lcd.print(" Rebooting...   ");
@@ -2657,7 +2971,6 @@ void setup() {
   feedbackMode = (FeedbackMode)prefs.getUInt("fbmode", 0);
   lcdBrightness = prefs.getInt("bright", 100);
   soundVolume = prefs.getInt("vol", 100);
-  ttsMode = prefs.getInt("ttsMode", 1);
   contractionMode = prefs.getInt("conMode", 0);
   isSetupDone = prefs.getBool("setupDone", false);
   autoUpdateOnBoot = prefs.getBool("autoUpdate", true);
@@ -3164,6 +3477,11 @@ void loop() {
       hashPending = false;
       handleHashSinglePress();
       brailleBits = 0;
+      if (showBrailleLcd && lcdBannerUntil == 0) {
+        lcd.setCursor(getLcdCursor(), 0);
+      } else if (lcdBannerUntil == 0) {
+        lcd.setCursor(getLcdCursor(), 1);
+      }
   }
   static bool ignoreUntilRelease = false;
 
@@ -3247,6 +3565,10 @@ void handleHashSinglePress() {
 void handleHashDoublePress() {
     pushUndoState();
     insertAtCursor(' ', 0);
+    if (currentMode == AUTO && autoSubMode != TEXT) {
+        autoSubMode = TEXT;
+        updateLCDMode();
+    }
 }
 
 void showFeedbackMode() {
@@ -3291,6 +3613,10 @@ void handleKeyPress(char key) {
             handleSpaceKeyDirect();
             pushUndoState();
             insertSpaceAtCursor();
+            if (currentMode == AUTO && autoSubMode != TEXT) {
+              autoSubMode = TEXT;
+              updateLCDMode();
+            }
             capsLock = false;
             nextCapital = false;
             dot6PressedOnce = false;

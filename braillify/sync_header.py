@@ -22,7 +22,8 @@ while True:
                 + '\n)rawliteral";\n'
             )
             header_path.write_text(header, encoding="utf-8")
-            print(f"[{time.strftime('%H:%M:%S')}] Updated {header_path.name} ({len(html)} bytes)")
+            size_bytes = len(html.encode("utf-8"))
+            print(f"[{time.strftime('%H:%M:%S')}] Updated {header_path.name} ({size_bytes:,} bytes / {size_bytes / (1024 * 1024):.3f} MB)")
     except Exception as e:
         print("Error:", e)
     time.sleep(0.4)
