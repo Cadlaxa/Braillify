@@ -1507,6 +1507,7 @@ let selectedSlot = 1;
 let lastUtteranceText = "";
 let currentShowBrailleLcd = false;
 let deviceHasPin = false;
+let wifiBusyUntil = 0;
 
 let isSelecting = false;
 let selectionAnchor = -1;
@@ -2351,6 +2352,7 @@ function triggerFactoryReset() {
 }
 
 function connectWifiFromWizard() {
+  wifiBusyUntil = Date.now() + 10000;
   const ssid = document.getElementById('w-wifi-ssid').value;
   const pass = document.getElementById('w-wifi-pass').value;
   if(!ssid){ alert('Please enter a Wi-Fi SSID'); return; }
@@ -2896,6 +2898,7 @@ function handleModalBackdropClick(e){
 }
 
 function scanWifiNetworks(){
+  wifiBusyUntil = Date.now() + 9000;
   const listEl = document.getElementById('wifi-list');
   const wizardListEl = document.getElementById('w-wifi-list');
 
@@ -2938,6 +2941,7 @@ function scanWifiNetworks(){
 }
 
 function connectWifi(){
+  wifiBusyUntil = Date.now() + 10000;
   const ssid = document.getElementById('wifi-ssid').value;
   const pass = document.getElementById('wifi-pass').value;
   if(!ssid){ alert('Please enter a Wi-Fi SSID'); return; }
@@ -3431,7 +3435,7 @@ function syncLcdCursorToTtsWord(wordStart, wordEnd) {
   lcdCursorSyncInFlight = true;
   pendingLcdSync = null;
 
-  fetch(withPin(`/api/setcursor?pos=${wordStart}&wordEnd=${wordEnd}&keepSel=1`, { cache: 'no-store' }))
+  fetch(withPin(`/api/setcursor?pos=${wordStart}&wordEnd=${wordEnd}&keepSel=1`), { cache: 'no-store' })
     .then(r => r.ok ? r.json() : null)
     .then(d => {
       if (d && ttsSyncLcdCursor) {
@@ -4355,9 +4359,11 @@ async function apiFetch(url, timeoutMs = 2500, isBackgroundPoll = false) {
     }
     return data;
   } catch (err) {
-    failedPollCount++;
-    if (failedPollCount >= DISCONNECT_THRESHOLD) {
-      setDisconnectedState(true);
+    if (Date.now() >= wifiBusyUntil) {
+      failedPollCount++;
+      if (failedPollCount >= DISCONNECT_THRESHOLD) {
+        setDisconnectedState(true);
+      }
     }
     throw err;
   } finally {
@@ -4606,7 +4612,7 @@ async function pollState() {
   const wasDisconnected = isDeviceDisconnected;
 
   try {
-    const d = await apiFetch('/api/state', 2500, true);
+    const d = await apiFetch('/api/state', 4000, true);
     if (d) {
       updateState(d);
     }

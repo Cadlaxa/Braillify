@@ -15,7 +15,7 @@
 #include <HTTPUpdate.h>
 #include <HTTPClient.h>
 #include <vector>
-#define FIRMWARE_VERSION "1.0.8.2"
+#define FIRMWARE_VERSION "1.0.8.3"
 
 Preferences prefs;
 uint32_t bootId = 0;
@@ -91,6 +91,9 @@ const char* PORTAL_URL = "http://braillify.local/";
 const byte DNS_PORT = 53;
 const IPAddress apIP(192, 168, 4, 1);
 bool autoUpdateOnBoot = true;
+unsigned long lastWifiAttempt = 0;
+uint8_t wifiRetryCount = 0;
+const uint8_t MAX_WIFI_RETRIES = 5;
 
 // Wi-Fi Configuration State
 String wifiSSID = "";
@@ -246,8 +249,8 @@ void otaStartTone();
 void otaCompleteTone();
 void recomputeBufferBraille();
 
-unsigned long lcdBannerUntil = 0;
 
+unsigned long lcdBannerUntil = 0;
 volatile bool pendingApConnectBanner = false;
 unsigned long pendingBannerDuration = 2000;
 
@@ -1843,7 +1846,7 @@ void handleApiSaveSecurity() {
     return;
   }
 
-  String targetPin = server.hasArg("newPin") ? server.arg("newPin") : (server.arg("pin") ? server.arg("pin") : "");
+  String targetPin = server.hasArg("newPin") ? server.arg("newPin") : (server.hasArg("pin") ? server.arg("pin") : "");
 
   if (targetPin.length() == 4 && server.hasArg("secQ") && server.hasArg("secA")) {
     if (saveSecurityPreferences(targetPin, server.arg("secQ"), server.arg("secA"))) {
@@ -2418,22 +2421,37 @@ void handleApiConnect() {
 void handleApiScan() {
   isConnecting = false;
   autoConnectIndex = -1;
-  WiFi.scanDelete();
-  if (WiFi.status() != WL_CONNECTED) {
-    WiFi.disconnect(false);
-    delay(120);
+
+  if (WiFi.getMode() == WIFI_AP) {
+    WiFi.mode(WIFI_AP_STA);
+    delay(50);
   }
 
-  int n = WiFi.scanNetworks(false, true);
-  
+  if (WiFi.status() != WL_CONNECTED) {
+    WiFi.disconnect(false);
+    delay(50);
+  }
+
+  WiFi.scanDelete();
+  WiFi.scanNetworks(true);
+
+  unsigned long scanStart = millis();
+  int n = WIFI_SCAN_RUNNING;
+  while (n == WIFI_SCAN_RUNNING && (millis() - scanStart < 8000)) {
+    dnsServer.processNextRequest();
+    yield();
+    delay(25);
+    n = WiFi.scanComplete();
+  }
+
   String json = "[";
   if (n > 0) {
     for (int i = 0; i < n; ++i) {
+      if (i > 0) json += ",";
       json += "{";
       json += "\"ssid\":\"" + escapeJsonString(WiFi.SSID(i)) + "\",";
       json += "\"rssi\":" + String(WiFi.RSSI(i));
       json += "}";
-      if (i < n - 1) json += ",";
     }
   }
   json += "]";
@@ -2980,24 +2998,38 @@ void setup() {
   applyBrightness(lcdBrightness);
   lastActivityMillis = millis();
 
-  WiFi.persistent(false);
-  WiFi.mode(WIFI_AP_STA);
-  WiFi.setTxPower(WIFI_POWER_17dBm);
-  WiFi.softAPConfig(apIP, apIP, IPAddress(255, 255, 255, 0));
-  WiFi.softAP("Braillify", "");
-
   WiFi.onEvent([](WiFiEvent_t event, WiFiEventInfo_t info) {
     if (event == ARDUINO_EVENT_WIFI_AP_STACONNECTED) {
       pendingApConnectBanner = true;
     }
   });
 
+  // Initialize Wi-Fi & LwIP TCP/IP stack FIRST
+  loadKnownWifis();
+
+  WiFi.persistent(false);
+  WiFi.setSleep(false);
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.setTxPower(WIFI_POWER_15dBm);
+  delay(100);
+
+  WiFi.softAP("Braillify", "", 1, 0, 4);
+  delay(100);
+  WiFi.softAPConfig(apIP, apIP, IPAddress(255, 255, 255, 0));
+
+  // Start DNS & mDNS
   dnsServer.setErrorReplyCode(DNSReplyCode::NoError);
-  dnsServer.start(53, "*", WiFi.softAPIP());
+  dnsServer.start(DNS_PORT, "*", apIP);
 
-  autoConnectWifi();
+  if (MDNS.begin("braillify")) {
+    MDNS.addService("http", "tcp", 80);
+    Serial.println("mDNS responder started: http://braillify.local");
+  } else {
+    Serial.println("Error setting up mDNS responder!");
+  }
 
-  server.on("/", handleCaptivePortal);
+  // Register WebServer routes (single registration per route)
+  server.on("/", HTTP_GET, handleCaptivePortal);
   server.on("/api/state", handleApiState);
   server.on("/api/verify_pin", handleApiVerifyPin);
   server.on("/api/get_sec_question", handleApiGetSecQuestion);
@@ -3022,47 +3054,22 @@ void setup() {
   server.on("/api/slot", []() { if (!isAuthorized()) return server.send(401, "application/json", "{\"error\":\"Unauthorized\"}"); handleApiSlot(); });
   server.on("/api/cell", []() { if (!isAuthorized()) return server.send(401, "application/json", "{\"error\":\"Unauthorized\"}"); handleApiCell(); });
 
-  // Captive portal & static assets (single registration each)
+  // Captive portal detection & static assets
   server.on("/hotspot-detect.html", handleAppleCaptive);
   server.on("/library/test/success.html", handleAppleCaptive);
-  server.on("/generate_204", handleCaptivePortal);
-  server.on("/gen_204", handleCaptivePortal);
-  server.on("/connectivity-check.html", handleCaptivePortal);
-  server.on("/success.txt", handleCaptivePortal);
-  server.on("/ncsi.txt", handleCaptivePortal);
-  server.on("/connecttest.txt", handleCaptivePortal);
-  server.on("/redirect", handleCaptivePortal);
-  server.on("/canonical.html", handleCaptivePortal);
+  server.on("/generate_204", handleCaptiveRedirect);
+  server.on("/gen_204", handleCaptiveRedirect);
+  server.on("/connectivity-check.html", handleCaptiveRedirect);
+  server.on("/canonical.html", handleCaptiveRedirect);
+  server.on("/connecttest.txt", handleCaptiveRedirect);
+  server.on("/ncsi.txt", handleCaptiveRedirect);
+  server.on("/success.txt", handleCaptiveRedirect);
+  server.on("/redirect", handleCaptiveRedirect);
   server.on("/braillify-icon.png", HTTP_GET, []() {
     server.send_P(200, "image/png", (const char*)BRAILLIFY_ICON, BRAILLIFY_ICON_LEN);
   });
 
-  // Android, iOS, and Windows captive portal detection endpoints
-  server.on("/generate_204", handleCaptiveRedirect);        // Android
-  server.on("/gen_204", handleCaptiveRedirect);             // Android
-  server.on("/hotspot-detect.html", handleCaptiveRedirect); // Apple iOS / macOS
-  server.on("/canonical.html", handleCaptiveRedirect);      // Firefox
-  server.on("/connecttest.txt", handleCaptiveRedirect);     // Windows
-  server.on("/ncsi.txt", handleCaptiveRedirect);            // Windows
-  server.on("/redirect", handleCaptiveRedirect);            // Windows
-
-  // Redirect raw IP visits (192.168.4.1) to http://braillify.local/
-  server.on("/", HTTP_GET, []() {
-    server.send_P(200, "text/html", index_html);
-  });
-
-  server.on("/generate_204", HTTP_GET, []() {
-    server.send_P(200, "text/html", index_html);
-  });
-
-  server.on("/hotspot-detect.html", HTTP_GET, []() {
-    server.send_P(200, "text/html", index_html);
-  });
-
-  server.onNotFound([]() {
-    server.send_P(200, "text/html", index_html);
-  });
-
+  // OTA endpoints
   server.on("/api/ota_update", HTTP_GET, []() {
     if (!isAuthorized()) {
       server.send(401, "application/json", "{\"error\":\"Unauthorized\"}");
@@ -3223,13 +3230,8 @@ void setup() {
   server.collectHeaders(headerKeys, 2);
   server.begin();
 
-  if (MDNS.begin("braillify")) {
-    MDNS.addService("http", "tcp", 80);
-    Serial.println("mDNS responder started: http://braillify.local");
-  } else {
-    Serial.println("Error setting up mDNS responder!");
-  }
-
+  // Connect to saved Wi-Fi networks & run boot sequence
+  autoConnectWifi();
   startUP();
 
   // Check for GitHub OTA update on boot if enabled
