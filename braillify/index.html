@@ -311,9 +311,26 @@
     .deck-pill { flex: 1; background: var(--bg); border: 2px solid var(--border); border-radius: 8px; padding: 6px 2px; font-size: 0.7rem; font-weight: 800; cursor: pointer; text-align: center; transition: all 0.1s; white-space: nowrap; }
     .deck-pill.active { background: var(--orange); color: #ffffff; border-color: var(--border); box-shadow: 1px 2px 0px var(--border); }
 
-    .keypad-carousel { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; scroll-behavior: smooth; scrollbar-width: none; -ms-overflow-style: none; border-radius: 8px; touch-action: pan-x; }
+    .keypad-carousel {
+      position: relative;
+      display: flex;
+      gap: 8px;
+      overflow-x: auto;
+      scroll-snap-type: x mandatory;
+      scroll-behavior: smooth;
+      scrollbar-width: none;
+      -ms-overflow-style: none;
+      border-radius: 8px;
+      touch-action: pan-x;
+    }
     .keypad-carousel::-webkit-scrollbar { display: none; }
-    .keypad-page { flex: 0 0 100%; width: 100%; scroll-snap-align: start; scroll-snap-stop: always; padding: 2px; }
+    .keypad-page {
+      flex: 0 0 100%;
+      width: 100%;
+      scroll-snap-align: start;
+      scroll-snap-stop: always;
+      padding: 2px 3px 4px 2px;
+    }
 
     .keypad-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
     .key-btn { background: #ffffff; border: 2px solid var(--border); color: var(--text); height: 58px; display: flex; flex-direction: column; align-items: center; justify-content: center; border-radius: 8px; cursor: pointer; box-shadow: 2px 3px 0px var(--border); transition: all .05s; user-select: none; -webkit-touch-callout: none; padding: 2px; text-align: center; }
@@ -337,9 +354,9 @@
     .dot-key-sub { font-size: 0.6rem; color: #57606a; font-weight: 700; }
 
     /* Deck Sub-Controls */
-    .deck-inline-bar { display: flex; gap: 6px; margin-top: 8px; }
-    .deck-inline-input { flex: 1; padding: 8px 10px; border: 2px solid var(--border); border-radius: 8px; font-size: 16px; font-weight: 700; }
-    .deck-inline-send { background: #e8f5e9; border: 2px solid var(--border); color: #2e7d32; font-weight: 800; font-size: 0.78rem; padding: 0 12px; border-radius: 8px; cursor: pointer; box-shadow: 2px 2px 0px var(--border); }
+    .deck-inline-bar { display: flex; align-items: stretch; gap: 6px; margin-top: 8px; width: 100%; max-width: 100%; min-width: 0; padding-right: 2px; padding-bottom: 2px; }
+    .deck-inline-input { flex: 1 1 0%; min-width: 0; width: 100%; padding: 8px 10px; border: 2px solid var(--border); border-radius: 8px; font-size: 16px; font-weight: 700;}
+    .deck-inline-send { flex: 0 0 auto; background: #e8f5e9; border: 2px solid var(--border); color: #2e7d32; font-weight: 800; font-size: 0.78rem; padding: 0 12px; border-radius: 8px; cursor: pointer; box-shadow: 2px 2px 0px var(--border); white-space: nowrap; }
     .deck-inline-send:active { transform: translate(1px, 1px); box-shadow: none; }
 
     .slot-selector-row { display: flex; gap: 6px; margin-bottom: 8px; }
@@ -465,16 +482,42 @@
         margin-bottom: 0;
       }
 
+      .keypad-panel,
+      .deck-wrapper {
+        min-width: 0;
+        max-width: 100%;
+      }
+
       .keypad-carousel {
-        grid-column: 2;
-        grid-row: 4;
-        min-height: 0;
-        align-self: start;
+        position: relative;
+        display: flex;
+        gap: 8px;
+        width: 100%;
+        max-width: 100%;
+        overflow-x: auto;
+        scroll-snap-type: x mandatory;
+        scroll-behavior: smooth;
+        scrollbar-width: none;
+        -ms-overflow-style: none;
+        border-radius: 8px;
+        touch-action: pan-x;
+        cursor: grab;
+      }
+      .keypad-carousel::-webkit-scrollbar { display: none; }
+
+      .keypad-carousel.is-dragging {
+        cursor: grabbing;
+        scroll-snap-type: none;
+        scroll-behavior: auto;
+        user-select: none;
       }
 
       .keypad-page {
-        display: flex;
-        flex-direction: column;
+        flex: 0 0 100%;
+        min-width: 100%;
+        scroll-snap-align: start;
+        scroll-snap-stop: always;
+        padding: 2px 3px 4px 2px;
       }
 
       .keypad-grid {
@@ -501,10 +544,42 @@
         padding: 4px 8px;
       }
 
-      modal-overlay { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; background: rgba(17,24,39,0.5); backdrop-filter: blur(3px); display: none; justify-content: center; align-items: center; z-index: 999; padding: 15px; overflow-y: auto; -webkit-overflow-scrolling: touch; box-sizing: border-box; }
-     .modal-overlay.active { display: flex; }
-     .modal-content { width: 100%; max-width: 560px; box-sizing: border-box; background: #ffffff; border: 3px solid var(--border); border-radius: 12px; box-shadow: 8px 8px 0px var(--border); padding: 20px; position: relative; animation: popIn 0.2s cubic-bezier(0.175, 0.885, 0.32, 1.275); max-height: 85vh; overflow-y: auto; }
+      .modal-overlay {
+        position: fixed;
+        top: 0;
+        left: 0;
+        width: 100vw;
+        height: 100vh;
+        background: rgba(17, 24, 39, 0.5);
+        backdrop-filter: blur(3px);
+        display: none;
+        justify-content: center;
+        align-items: center;
+        z-index: 999;
+        padding: 15px;
+        overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
+        box-sizing: border-box;
+      }
 
+      .modal-overlay.active {
+        display: flex;
+      }
+
+      .modal-content {
+        width: 100%;
+        max-width: 560px;
+        max-height: 92dvh;
+        box-sizing: border-box;
+        background: #ffffff;
+        border: 3px solid var(--border);
+        border-radius: 12px;
+        box-shadow: 8px 8px 0px var(--border);
+        padding: 12px;
+        position: relative;
+        animation: popIn 0.2s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+        overflow-y: auto;
+      }
 
       .container {
         width: 100%;
@@ -562,51 +637,104 @@
 
       .keypad-carousel {
         align-self: stretch;
+        width: 100%;
+        max-width: 100%;
+        min-width: 0;
         height: 100%;
         min-height: 0;
+        overflow: hidden;
+        box-sizing: border-box;
+      }
+
+      .keypad-carousel > div {
+        display: flex;
+        width: 100%;
+        height: 100%;
+        min-height: 0;
+        box-sizing: border-box;
       }
 
       .keypad-page {
+        flex: 0 0 100%;
+        width: 100%;
+        max-width: 100%;
+        min-width: 0;
         height: 100%;
         min-height: 0;
+        padding: 2px 4px 3px 2px;
+        box-sizing: border-box;
         display: flex;
         flex-direction: column;
+        justify-content: space-between;
+        gap: 4px;
+        overflow: hidden;
+      }
+
+      .keypad-page > div:last-child {
+        width: 100%;
+        max-width: 100%;
+        min-width: 0;
+        box-sizing: border-box;
+      }
+
+      .keypad-page input[type="text"] {
+        min-width: 0;
+        width: 100%;
+        flex: 1 1 auto;
+        font-size: 0.75rem;
+        padding: 4px 8px;
+        box-sizing: border-box;
+      }
+
+      .keypad-page input[type="text"] + button {
+        flex: 0 0 auto;
+        padding: 4px 10px;
+        font-size: 0.75rem;
+        white-space: nowrap;
       }
 
       .keypad-grid {
         flex: 1;
+        width: 100%;
+        max-width: 100%;
+        min-width: 0;
         min-height: 0;
-        grid-template-rows: repeat(4, minmax(0, 1fr));
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        grid-template-rows: none;
+        grid-auto-rows: minmax(0, 1fr);
+        align-content: stretch;
         gap: 4px;
+        box-sizing: border-box;
       }
 
       .key-btn {
+        width: 100%;
+        min-width: 0;
         height: 100%;
         min-height: 0;
-        max-height: 48px;
-        padding: 1px;
+        max-height: none;
+        padding: 2px;
         border-radius: 6px;
         box-shadow: 1px 2px 0px var(--border);
+        box-sizing: border-box;
+        overflow: hidden;
       }
 
       .key-btn svg {
         width: 14px;
         height: 14px;
+        flex-shrink: 0;
       }
 
       .dot-key-num {
-        font-size: 0.9rem;
-        line-height: 1;
+        font-size: 0.85rem;
+        line-height: 1.1;
       }
 
       .key-label {
         font-size: 0.54rem;
-        margin-top: 1px;
-      }
-
-      .modal-content {
-        max-height: 92dvh;
-        padding: 12px;
+        line-height: 1.1;
+        margin-top: 2px;
       }
 
       .camera-box {
@@ -2110,19 +2238,30 @@ function prevWizardStep(stepNum) {
 }
 
 function saveWizardSecurity() {
-  const pin = document.getElementById('w-pin-input').value;
-  const q = document.getElementById('w-sec-q-input').value;
-  const a = document.getElementById('w-sec-a-input').value;
+  const pin = document.getElementById('w-pin-input').value.trim();
+  const q = document.getElementById('w-sec-q-input').value.trim();
+  const a = document.getElementById('w-sec-a-input').value.trim();
 
-  if (pin.length !== 4 || !q || !a) {
+  if (!/^\d{4}$/.test(pin) || !q || !a) {
     alert('Please enter a valid 4-digit PIN, security question, and answer.');
     return;
   }
 
   fetch(`/api/save_security?pin=${encodeURIComponent(pin)}&secQ=${encodeURIComponent(q)}&secA=${encodeURIComponent(a)}`)
-    .then(r => r.json())
-    .then(() => nextWizardStep(5))
-    .catch(() => nextWizardStep(5));
+    .then(r => {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    })
+    .then(() => {
+      // Persist PIN for subsequent protected API calls (/api/scan, /api/connect, etc.)
+      sessionPin = pin;
+      sessionStorage.setItem('braillify_pin', pin);
+      sessionStorage.setItem('braillify_authed', 'true');
+      isAuthenticated = true;
+      deviceHasPin = true;
+      nextWizardStep(5);
+    })
+    .catch(() => alert('Failed to save security preferences.'));
 }
 
 async function updateSecurityConfigFromSettings() {
@@ -2568,9 +2707,9 @@ function toggleFlashcardHint() {
 
 function loadSavedWifis() {
   const listEl = document.getElementById('saved-wifi-list');
-  if (!listEl) return;
+  if (!listEl) return Promise.resolve();
 
-  fetch(withPin('/api/wifi/saved'))
+  return fetch(withPin('/api/wifi/saved'))
     .then(async res => {
       if (!res.ok) throw new Error('HTTP Status ' + res.status);
       return res.json();
@@ -2660,8 +2799,7 @@ function switchSettingsTab(tabId) {
   if (targetPane) targetPane.classList.add('active');
 
   if (tabId === 'wifi') {
-    loadSavedWifis();
-    scanWifiNetworks();
+    Promise.resolve(loadSavedWifis()).finally(() => scanWifiNetworks());
   }
 }
 
@@ -2677,7 +2815,7 @@ function syncTtsLangUI(lang) {
   });
 }
 
-function openSettingsModal(defaultTab = 'sound'){ 
+function openSettingsModal(defaultTab = 'sound') {
   document.getElementById('brightness-slider').value = currentBrightness;
   document.getElementById('brightness-val-label').innerText = currentBrightness + '%';
   
@@ -2686,10 +2824,6 @@ function openSettingsModal(defaultTab = 'sound'){
   document.getElementById('volume-val-label').innerText = (activeVol > 0) ? activeVol + '%' : 'MUTED (0%)';
   
   document.getElementById('tts-mode-select').value = currentTtsMode;
-  
-  switchSettingsTab(defaultTab);
-  
-  document.getElementById('settings-modal').classList.add('active'); 
 
   syncTtsLangUI(currentTtsLang);
 
@@ -2703,7 +2837,11 @@ function openSettingsModal(defaultTab = 'sound'){
   if (ttsLangSelect) ttsLangSelect.value = currentTtsLang;
   if (ttsLangLabel) ttsLangLabel.innerText = formatTtsLangLabel(currentTtsLang);
 
+  // Reveal the modal and lock scroll before switching tabs
+  document.getElementById('settings-modal').classList.add('active');
   updateBodyScrollLock();
+
+  switchSettingsTab(defaultTab);
 }
 
 function closeSettingsModal(){ 
@@ -2894,47 +3032,74 @@ function handleModalBackdropClick(e){
   if(e.target.id === 'ueb-cheat-modal') closeUebCheatModal();
 }
 
-function scanWifiNetworks(){
+async function scanWifiNetworks(isRetry = false) {
   wifiBusyUntil = Date.now() + 9000;
   const listEl = document.getElementById('wifi-list');
   const wizardListEl = document.getElementById('w-wifi-list');
 
-  const loadingHtml = '<div class="wifi-item" style="justify-content:center;">Scanning networks...</div>';
-  if (listEl) listEl.innerHTML = loadingHtml;
-  if (wizardListEl) wizardListEl.innerHTML = loadingHtml;
+  if (!isRetry) {
+    const loadingHtml = '<div class="wifi-item" style="justify-content:center;">Scanning networks...</div>';
+    if (listEl) listEl.innerHTML = loadingHtml;
+    if (wizardListEl) wizardListEl.innerHTML = loadingHtml;
+  }
 
-  fetch(withPin('/api/scan'))
-    .then(r => r.json())
-    .then(networks => {
-      const render = (target) => {
-        if (!target) return;
-        target.innerHTML = '';
-        if (!networks || networks.length === 0) {
-          target.innerHTML = '<div class="wifi-item" style="justify-content:center;">No networks found</div>';
-          return;
-        }
-        networks.forEach(net => {
-          const item = document.createElement('div');
-          item.className = 'wifi-item';
-          item.innerHTML = `<span>${net.ssid}</span><span class="wifi-rssi">${net.rssi} dBm</span>`;
-          item.onclick = () => { 
-            const mainInput = document.getElementById('wifi-ssid');
-            const wizardInput = document.getElementById('w-wifi-ssid');
-            if (mainInput) mainInput.value = net.ssid;
-            if (wizardInput) wizardInput.value = net.ssid;
-          };
-          target.appendChild(item);
-        });
-      };
+  inFlightCmdCount++;
+  try {
+    const r = await fetchWithTimeout(withPin('/api/scan'), {}, 5000);
+    if (r.status === 401) {
+      syncPinLockState(true);
+      throw new Error('Unauthorized (PIN required)');
+    }
+    if (!r.ok) throw new Error('HTTP ' + r.status);
 
-      render(listEl);
-      render(wizardListEl);
-    })
-    .catch(() => {
-      const errHtml = '<div class="wifi-item" style="justify-content:center;color:red;">Scan failed</div>';
-      if (listEl) listEl.innerHTML = errHtml;
-      if (wizardListEl) wizardListEl.innerHTML = errHtml;
+    const data = await r.json();
+
+    if (data && data.scanning) {
+      setTimeout(() => scanWifiNetworks(true), 650);
+      return;
+    }
+
+    if (!Array.isArray(data)) throw new Error('Invalid scan response');
+
+    const uniqueMap = new Map();
+    data.forEach(net => {
+      if (!net.ssid) return;
+      if (!uniqueMap.has(net.ssid) || net.rssi > uniqueMap.get(net.ssid).rssi) {
+        uniqueMap.set(net.ssid, net);
+      }
     });
+    const uniqueNets = Array.from(uniqueMap.values()).sort((a, b) => b.rssi - a.rssi);
+
+    const render = (target) => {
+      if (!target) return;
+      target.innerHTML = '';
+      if (uniqueNets.length === 0) {
+        target.innerHTML = '<div class="wifi-item" style="justify-content:center;">No 2.4 GHz networks found</div>';
+        return;
+      }
+      uniqueNets.forEach(net => {
+        const item = document.createElement('div');
+        item.className = 'wifi-item';
+        item.innerHTML = `<span>${net.ssid}</span><span class="wifi-rssi">${net.rssi} dBm</span>`;
+        item.onclick = () => {
+          const mainInput = document.getElementById('wifi-ssid');
+          const wizardInput = document.getElementById('w-wifi-ssid');
+          if (mainInput) mainInput.value = net.ssid;
+          if (wizardInput) wizardInput.value = net.ssid;
+        };
+        target.appendChild(item);
+      });
+    };
+
+    render(listEl);
+    render(wizardListEl);
+  } catch (err) {
+    const errHtml = `<div class="wifi-item" style="justify-content:center;color:red;">${err.message || 'Scan failed'}</div>`;
+    if (listEl) listEl.innerHTML = errHtml;
+    if (wizardListEl) wizardListEl.innerHTML = errHtml;
+  } finally {
+    inFlightCmdCount = Math.max(0, inFlightCmdCount - 1);
+  }
 }
 
 function connectWifi(){

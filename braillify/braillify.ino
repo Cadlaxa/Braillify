@@ -15,7 +15,7 @@
 #include <HTTPUpdate.h>
 #include <HTTPClient.h>
 #include <vector>
-#define FIRMWARE_VERSION "1.0.8.3"
+#define FIRMWARE_VERSION "1.0.8.4"
 
 Preferences prefs;
 uint32_t bootId = 0;
@@ -2422,41 +2422,42 @@ void handleApiScan() {
   isConnecting = false;
   autoConnectIndex = -1;
 
-  if (WiFi.getMode() == WIFI_AP) {
+  int scanState = WiFi.scanComplete();
+
+  if (scanState == WIFI_SCAN_RUNNING) {
+    server.sendHeader("Access-Control-Allow-Origin", "*");
+    server.send(202, "application/json", "{\"scanning\":true}");
+    return;
+  }
+
+  if (scanState == WIFI_SCAN_FAILED || scanState < 0) {
     WiFi.mode(WIFI_AP_STA);
-    delay(50);
+    WiFi.scanDelete();
+    Serial.println("[WiFi] Starting async scan...");
+    // async = true so WebServer keeps servicing sockets during channel hops
+    WiFi.scanNetworks(true, false, false, 120);
+    server.sendHeader("Access-Control-Allow-Origin", "*");
+    server.send(202, "application/json", "{\"scanning\":true}");
+    return;
   }
 
-  if (WiFi.status() != WL_CONNECTED) {
-    WiFi.disconnect(false);
-    delay(50);
-  }
-
-  WiFi.scanDelete();
-  WiFi.scanNetworks(true);
-
-  unsigned long scanStart = millis();
-  int n = WIFI_SCAN_RUNNING;
-  while (n == WIFI_SCAN_RUNNING && (millis() - scanStart < 8000)) {
-    dnsServer.processNextRequest();
-    yield();
-    delay(25);
-    n = WiFi.scanComplete();
-  }
+  Serial.printf("[WiFi] Scan finished. Result n = %d\n", scanState);
 
   String json = "[";
-  if (n > 0) {
-    for (int i = 0; i < n; ++i) {
-      if (i > 0) json += ",";
-      json += "{";
-      json += "\"ssid\":\"" + escapeJsonString(WiFi.SSID(i)) + "\",";
-      json += "\"rssi\":" + String(WiFi.RSSI(i));
-      json += "}";
-    }
+  bool first = true;
+  for (int i = 0; i < scanState; ++i) {
+    String ssid = WiFi.SSID(i);
+    ssid.trim();
+    if (ssid.length() == 0) continue;
+
+    if (!first) json += ",";
+    first = false;
+    json += "{\"ssid\":\"" + escapeJsonString(ssid) + "\",\"rssi\":" + String(WiFi.RSSI(i)) + "}";
   }
   json += "]";
 
   WiFi.scanDelete();
+  server.sendHeader("Access-Control-Allow-Origin", "*");
   server.send(200, "application/json", json);
 }
 
@@ -3066,6 +3067,7 @@ void setup() {
   server.on("/success.txt", handleCaptiveRedirect);
   server.on("/redirect", handleCaptiveRedirect);
   server.on("/braillify-icon.png", HTTP_GET, []() {
+    server.sendHeader("Cache-Control", "public, max-age=86400");
     server.send_P(200, "image/png", (const char*)BRAILLIFY_ICON, BRAILLIFY_ICON_LEN);
   });
 
