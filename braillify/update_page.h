@@ -2,6 +2,7 @@
 #define UPDATE_PAGE_H
 
 #include <Arduino.h>
+#include "braillify_icon.h"
 
 const char update_html[] PROGMEM = R"rawliteral(<!DOCTYPE html>
 <html lang="en">
@@ -9,7 +10,15 @@ const char update_html[] PROGMEM = R"rawliteral(<!DOCTYPE html>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <title>Braillify Firmware Manager</title>
-  <link rel="icon" type="image/png" href="/braillify icon.png">
+  <link rel="stylesheet" href="/theme.css?v=2">
+  )rawliteral" BRAILLIFY_FAVICON_TAGS R"rawliteral(
+  <script>
+    try {
+      if (localStorage.getItem('braillify_dark_mode') === '1') {
+        document.documentElement.classList.add('dark-mode');
+      }
+    } catch (e) {}
+  </script>
   <style>
     :root {
       --bg: #f4f5ff;
@@ -26,6 +35,11 @@ const char update_html[] PROGMEM = R"rawliteral(<!DOCTYPE html>
       --red-bg: #ffebee;
       --purple: #6a1b9a;
       --purple-bg: #f3e5f5;
+      --muted: #57606a;
+      --notes-text: #374151;
+      --info-bg: #fff3e0;
+      --disabled-bg: #e5e7eb;
+      --disabled-text: #6b7280;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
     body {
@@ -93,6 +107,7 @@ const char update_html[] PROGMEM = R"rawliteral(<!DOCTYPE html>
     }
     .refresh-link {
       background: var(--panel);
+      color: var(--text);
       border: 1.5px solid var(--border);
       border-radius: 6px;
       padding: 3px 8px;
@@ -123,7 +138,7 @@ const char update_html[] PROGMEM = R"rawliteral(<!DOCTYPE html>
       margin-bottom: 8px;
       font-size: 0.74rem;
       font-weight: 700;
-      color: #57606a;
+      color: var(--muted);
     }
     .action-tag {
       padding: 2px 8px;
@@ -142,7 +157,7 @@ const char update_html[] PROGMEM = R"rawliteral(<!DOCTYPE html>
       padding: 8px 10px;
       font-size: 0.75rem;
       line-height: 1.4;
-      color: #374151;
+      color: var(--notes-text);
       max-height: 78px;
       overflow-y: auto;
       margin-bottom: 10px;
@@ -168,7 +183,7 @@ const char update_html[] PROGMEM = R"rawliteral(<!DOCTYPE html>
       border-color: var(--green);
     }
     .drop-title { font-size: 0.85rem; font-weight: 800; }
-    .drop-hint { font-size: 0.72rem; color: #57606a; font-weight: 600; margin-top: 2px; }
+    .drop-hint { font-size: 0.72rem; color: var(--muted); font-weight: 600; margin-top: 2px; }
     .file-meta {
       margin-top: 6px;
       font-size: 0.75rem;
@@ -212,7 +227,7 @@ const char update_html[] PROGMEM = R"rawliteral(<!DOCTYPE html>
       margin-bottom: 14px;
       text-align: center;
     }
-    .status-box.info { display: block; background: #fff3e0; color: var(--orange-dark); }
+    .status-box.info { display: block; background: var(--info-bg); color: var(--orange-dark); }
     .status-box.ok { display: block; background: var(--green-bg); color: var(--green); }
     .status-box.err { display: block; background: var(--red-bg); color: var(--red); }
     .btn {
@@ -239,8 +254,8 @@ const char update_html[] PROGMEM = R"rawliteral(<!DOCTYPE html>
     .btn:disabled {
       opacity: 0.55;
       cursor: not-allowed;
-      background: #e5e7eb;
-      color: #6b7280;
+      background: var(--disabled-bg);
+      color: var(--disabled-text);
     }
     .btn-primary { background: var(--green-bg); color: var(--green); }
     .btn-downgrade { background: var(--purple-bg); color: var(--purple); }
@@ -248,7 +263,7 @@ const char update_html[] PROGMEM = R"rawliteral(<!DOCTYPE html>
     .warn-note {
       margin-top: 12px;
       font-size: 0.71rem;
-      color: #57606a;
+      color: var(--muted);
       font-weight: 600;
       text-align: center;
       line-height: 1.4;

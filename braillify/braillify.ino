@@ -10,12 +10,14 @@
 #include <ESPmDNS.h>
 #include "web_pages.h"
 #include "update_page.h"
+#include "theme_css.h"
+#include "braillify_icon.h"
 #include <Update.h>
 #include <WiFiClientSecure.h>
 #include <HTTPUpdate.h>
 #include <HTTPClient.h>
 #include <vector>
-#define FIRMWARE_VERSION "1.0.8.4"
+#define FIRMWARE_VERSION "1.0.8.5"
 
 Preferences prefs;
 uint32_t bootId = 0;
@@ -3069,6 +3071,10 @@ void setup() {
   server.on("/braillify-icon.png", HTTP_GET, []() {
     server.sendHeader("Cache-Control", "public, max-age=86400");
     server.send_P(200, "image/png", (const char*)BRAILLIFY_ICON, BRAILLIFY_ICON_LEN);
+  });
+  server.on("/theme.css", HTTP_GET, []() {
+    server.sendHeader("Cache-Control", "public, max-age=86400");
+    server.send_P(200, "text/css", shared_theme_css);
   });
 
   // OTA endpoints
