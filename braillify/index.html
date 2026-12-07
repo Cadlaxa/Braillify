@@ -396,6 +396,9 @@
       fill: currentColor;
     }
 
+    .logs-box { width: 100%; height: 260px; max-height: 52vh; background: #0f172a; color: #e2e8f0; border: 2px solid var(--border); border-radius: 8px; padding: 10px; font-family: 'Courier New', monospace; font-size: 0.74rem; line-height: 1.4; overflow-y: auto; overflow-x: auto; white-space: pre-wrap; word-break: break-word; margin-bottom: 10px; user-select: text; -webkit-user-select: text; }
+    .logs-toolbar { display: flex; justify-content: space-between; align-items: center; font-size: 0.75rem; font-weight: 800; margin-bottom: 8px; color: var(--text); }
+
     @media (max-width: 400px) {
       .header-title h1 { font-size: 1.25rem; }
       .header-btns { gap: 4px; }
@@ -1542,6 +1545,32 @@
   </div>
 </div>
 
+<!-- Serial Logs Modal -->
+<div class="modal-overlay" id="logs-modal" onclick="handleModalBackdropClick(event)">
+  <div class="modal-content" style="max-width: 520px;">
+    <div class="modal-header">
+      <div class="modal-title">📜 Braillify Serial Logs</div>
+      <button class="modal-close-btn" onclick="closeLogsModal()">&times;</button>
+    </div>
+
+    <div class="logs-toolbar">
+      <span id="logs-status-label">Live stream • Ready</span>
+      <label style="display: flex; align-items: center; gap: 5px; cursor: pointer;">
+        <input type="checkbox" id="logs-autoscroll" checked style="accent-color: var(--orange-dark);">
+        Auto-scroll
+      </label>
+    </div>
+
+    <pre class="logs-box" id="serial-logs-output">Waiting for serial output...</pre>
+
+    <div class="fc-actions">
+      <button type="button" class="fc-btn blue-btn" onclick="fetchSerialLogs(true)">🔄 Refresh</button>
+      <button type="button" class="fc-btn green-btn" id="copy-logs-btn" onclick="copySerialLogs()">📋 Copy</button>
+      <button type="button" class="fc-btn red-btn" onclick="clearSerialLogs()">🗑️ Clear</button>
+    </div>
+  </div>
+</div>
+
 <!-- TABBED DEVICE SETTINGS MODAL -->
 <div class="modal-overlay" id="settings-modal" onclick="handleModalBackdropClick(event)">
   <div class="modal-content">
@@ -1754,9 +1783,16 @@
       </div>
 
       <div class="setting-group" style="border-top: 2px dashed var(--border); padding-top: 14px; margin-top: 14px;">
-        <button onclick="closeSettingsModal(); openWizardModal();" class="btn-update blue-btn" style="margin-bottom: 12px;">
-          🪄 Re-run Setup Wizard
-        </button>
+        
+        <div style="display: flex; gap: 8px;">
+          <button onclick="closeSettingsModal(); openWizardModal();" class="btn-update blue-btn" style="margin-bottom: 12px;">
+            🪄 Re-run Setup Wizard
+          </button>
+
+          <button onclick="closeSettingsModal(); openLogsModal();" class="btn-update blue-btn" style="margin-bottom: 12px;">
+            📜 View Logs
+          </button>
+        </div>
 
         <div style="display: flex; gap: 8px; margin-bottom: 10px;">
           <button onclick="setPowerState('off')" class="btn-update red-btn">
@@ -1962,6 +1998,100 @@ document.addEventListener('webkitfullscreenchange', updateFullscreenButtonUI);
   } catch (e) {}
   updateFullscreenButtonUI();
 })();
+
+let logsPollTimer = null;
+let lastLogsText = "";
+
+function openLogsModal() {
+  const modal = document.getElementById('logs-modal');
+  if (!modal) return;
+  modal.classList.add('active');
+  updateBodyScrollLock();
+  fetchSerialLogs(true);
+  clearInterval(logsPollTimer);
+  logsPollTimer = setInterval(() => fetchSerialLogs(false), 1000);
+}
+
+function closeLogsModal() {
+  const modal = document.getElementById('logs-modal');
+  if (modal) modal.classList.remove('active');
+  clearInterval(logsPollTimer);
+  logsPollTimer = null;
+  updateBodyScrollLock();
+}
+
+let isFetchingLogs = false;
+
+async function fetchSerialLogs(forceScroll = false) {
+  const outputEl = document.getElementById('serial-logs-output');
+  const statusEl = document.getElementById('logs-status-label');
+  const autoScrollEl = document.getElementById('logs-autoscroll');
+  if (!outputEl || isFetchingLogs) return;
+
+  if (DEV_MODE) {
+    outputEl.textContent = '[BOOT] Braillify ESP32 ready\n[WIFI] Connected (RSSI -64 dBm)\n[MODE] AUTO (UEB G2)';
+    if (statusEl) statusEl.textContent = 'Dev preview';
+    return;
+  }
+
+  isFetchingLogs = true;
+  try {
+    const res = await fetchWithTimeout(withPin('/api/logs'), {}, 4000);
+    if (res.status === 401) {
+      syncPinLockState(true);
+      throw new Error('Unauthorized (PIN required)');
+    }
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+
+    const contentType = res.headers.get('content-type') || '';
+    let logText = '';
+    if (contentType.includes('application/json')) {
+      const data = await res.json();
+      logText = Array.isArray(data) ? data.join('\n') : (data.logs || '');
+    } else {
+      logText = await res.text();
+    }
+
+    if (logText !== lastLogsText) {
+      lastLogsText = logText;
+      outputEl.textContent = logText || '(No serial logs recorded yet)';
+      if (forceScroll || (autoScrollEl && autoScrollEl.checked)) {
+        outputEl.scrollTop = outputEl.scrollHeight;
+      }
+    }
+    if (statusEl) statusEl.textContent = 'Live • Updated ' + new Date().toLocaleTimeString();
+  } catch (err) {
+    if (statusEl) statusEl.textContent = `⚠️ Unable to fetch /api/logs (${err.message})`;
+  } finally {
+    isFetchingLogs = false;
+  }
+}
+
+function copySerialLogs() {
+  const outputEl = document.getElementById('serial-logs-output');
+  const btn = document.getElementById('copy-logs-btn');
+  const text = outputEl ? outputEl.textContent : '';
+  if (!text) return;
+
+  const onCopied = () => {
+    if (!btn) return;
+    btn.textContent = '✅ Copied!';
+    setTimeout(() => { btn.textContent = '📋 Copy'; }, 1500);
+  };
+
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(onCopied).catch(() => fallbackCopyText(text, onCopied));
+  } else {
+    fallbackCopyText(text, onCopied);
+  }
+}
+
+function clearSerialLogs() {
+  lastLogsText = '';
+  const outputEl = document.getElementById('serial-logs-output');
+  if (outputEl) outputEl.textContent = '';
+  fetch(withPin('/api/logs?clear=1')).catch(() => {});
+}
 
 function withPin(url) {
   if (!sessionPin) return url;
@@ -3344,6 +3474,7 @@ function handleModalBackdropClick(e){
   if(e.target.id === 'camera-modal') closeCameraModal();
   if(e.target.id === 'settings-modal') closeSettingsModal();
   if(e.target.id === 'ueb-cheat-modal') closeUebCheatModal();
+  if(e.target.id === 'logs-modal') closeLogsModal();
 }
 
 async function scanWifiNetworks(isRetry = false) {
@@ -5114,6 +5245,7 @@ nextFlashcardTarget();
 pollState();
 
 const activeShortcutKeys = new Set();
+const IS_MAC = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
 
 function triggerShortcutVisual(dataKey) {
   const btn = document.querySelector(`.key-btn[data-key="${CSS.escape(dataKey)}"]`);
@@ -5126,12 +5258,338 @@ function triggerShortcutVisual(dataKey) {
   }, 110);
 }
 
+function triggerButtonSelectorVisual(selector) {
+  const btn = document.querySelector(selector);
+  if (!btn) return;
+  btn.style.transform = 'translate(2px, 2px)';
+  btn.style.boxShadow = '0px 0px 0px var(--border)';
+  setTimeout(() => {
+    btn.style.transform = '';
+    btn.style.boxShadow = '';
+  }, 110);
+}
+
+function closeAnyDismissibleModal() {
+  const activeModal = document.querySelector('.modal-overlay.active');
+  if (!activeModal) return false;
+
+  switch (activeModal.id) {
+    case 'settings-modal':
+      closeSettingsModal();
+      return true;
+    case 'flashcard-modal':
+      closeFlashcardModal();
+      return true;
+    case 'camera-modal':
+      closeCameraModal();
+      return true;
+    case 'ueb-cheat-modal':
+      closeUebCheatModal();
+      return true;
+    case 'logs-modal':
+      closeLogsModal();
+      return true;
+    default:
+      return false;
+  }
+}
+
+// Update button hover tooltips with OS-appropriate modifier labels (⌘ vs Ctrl)
+(function applyShortcutTooltips() {
+  const mod = IS_MAC ? '⌘' : 'Ctrl+';
+  const alt = IS_MAC ? '⌥' : 'Alt+';
+  const tipUpdates = [
+    ['button[onclick="sendCmd(\'select_all\')"]', `Select All Text (${mod}A)`],
+    ['button[onclick="sendCmd(\'select_word\')"]', `Select Current Word (${alt}W)`],
+    ['button[onclick="pasteFromClipboard()"]', `Paste Text from Clipboard (${mod}V)`],
+    ['button[onclick="confirmClearAll()"]', `Clear Entire Text Buffer (${mod}Backspace)`],
+    ['button[onclick="setCursorPos(0)"]', `Move Cursor to Beginning (${IS_MAC ? '⌘←' : 'Home'})`],
+    ['button[onclick="setCursorPos(currentFullText.length)"]', `Move Cursor to End (${IS_MAC ? '⌘→' : 'End'})`],
+    ['button[onclick="sendCmd(\'word_left\')"]', `Jump One Word Left (${IS_MAC ? '⌥←' : 'Ctrl+←'})`],
+    ['button[onclick="sendCmd(\'word_right\')"]', `Jump One Word Right (${IS_MAC ? '⌥→' : 'Ctrl+→'})`],
+    ['#copy-btn', `Copy to Clipboard (${mod}C)`],
+    ['#tts-btn', `Read Text Aloud (${alt}S)`],
+    ['#tts-pause-btn', `Pause or Resume Speech (${alt}P)`],
+    ['button[onclick="repeatLastSpeech()"]', `Repeat Last Spoken Text (${alt}R)`],
+    ['button[onclick="openUebCheatModal()"]', `Browse & Search Contractions (${mod}K)`],
+    ['button[onclick="cycleContractionLang()"]', `Switch Contraction Mode (${alt}C)`],
+    ['button[onclick="downloadNoteFile(\'txt\')"]', `Download Plain Text .txt (${mod}E)`],
+    ['button[onclick="downloadNoteFile(\'brf\')"]', `Download Braille Ready .brf (${mod}Shift+E)`],
+    ['button[onclick="openSettingsModal(\'sound\')"]', `Open Device Settings (${mod},)`]
+  ];
+
+  tipUpdates.forEach(([selector, title]) => {
+    const el = document.querySelector(selector);
+    if (el) el.title = title;
+  });
+})();
+
 document.addEventListener('keydown', (e) => {
   if (!isAuthenticated || isDeviceDisconnected) return;
-  const tag = (document.activeElement && document.activeElement.tagName) || '';
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-  if (e.ctrlKey || e.metaKey || e.altKey) return;
 
+  const tag = (document.activeElement && document.activeElement.tagName) || '';
+  const isFormField = (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT');
+
+  // Allow Escape to blur focused inputs or close active modals
+  if (e.key === 'Escape') {
+    if (isFormField) {
+      document.activeElement.blur();
+      return;
+    }
+    if (closeAnyDismissibleModal()) {
+      e.preventDefault();
+      return;
+    }
+    if (currentSelStart !== currentSelEnd) {
+      e.preventDefault();
+      setCursorPos(currentCursorPos);
+      return;
+    }
+    if (ttsIsPaused || (window.speechSynthesis && window.speechSynthesis.speaking)) {
+      e.preventDefault();
+      stopTtsSpeech();
+      return;
+    }
+  }
+
+  if (isFormField) return;
+
+  const activeModal = document.querySelector('.modal-overlay.active');
+  // Block global shortcuts when non-flashcard modals (Settings, Logs, Search, Camera, Wizard) are open
+  if (activeModal && activeModal.id !== 'flashcard-modal') return;
+
+  const mod = e.ctrlKey || e.metaKey;
+  const keyLower = e.key.toLowerCase();
+
+  // 1. Primary Modifier Shortcuts: Ctrl (Windows/Linux) or Cmd (macOS)
+  if (mod && !e.altKey) {
+    // Select All: Ctrl+A / Cmd+A
+    if (keyLower === 'a' && !e.shiftKey) {
+      e.preventDefault();
+      triggerButtonSelectorVisual('button[onclick="sendCmd(\'select_all\')"]');
+      sendCmd('select_all');
+      return;
+    }
+
+    // Copy: Ctrl+C / Cmd+C (copies active selection if present, otherwise full buffer)
+    if (keyLower === 'c' && !e.shiftKey) {
+      e.preventDefault();
+      if (currentSelStart < currentSelEnd) {
+        triggerButtonSelectorVisual('#sel-copy-btn');
+        copySelection();
+      } else {
+        triggerButtonSelectorVisual('#copy-btn');
+        copyFullText();
+      }
+      return;
+    }
+
+    // Cut: Ctrl+X / Cmd+X
+    if (keyLower === 'x' && !e.shiftKey) {
+      if (currentSelStart < currentSelEnd) {
+        e.preventDefault();
+        copySelection();
+        deleteSelectionWeb();
+      }
+      return;
+    }
+
+    // Paste: Ctrl+V / Cmd+V
+    if (keyLower === 'v' && !e.shiftKey) {
+      e.preventDefault();
+      triggerButtonSelectorVisual('button[onclick="pasteFromClipboard()"]');
+      pasteFromClipboard();
+      return;
+    }
+
+    // Undo: Ctrl+Z / Cmd+Z
+    if (keyLower === 'z' && !e.shiftKey) {
+      e.preventDefault();
+      triggerShortcutVisual('1');
+      sendKey('1');
+      return;
+    }
+
+    // Save to Memory: Ctrl+S / Cmd+S
+    if (keyLower === 's' && !e.shiftKey) {
+      e.preventDefault();
+      triggerShortcutVisual('A');
+      sendKey('A');
+      return;
+    }
+
+    // Load from Memory: Ctrl+O / Cmd+O
+    if (keyLower === 'o' && !e.shiftKey) {
+      e.preventDefault();
+      triggerShortcutVisual('B');
+      sendKey('B');
+      return;
+    }
+
+    // Export .TXT (Ctrl/Cmd+E) or .BRF (Ctrl/Cmd+Shift+E)
+    if (keyLower === 'e') {
+      e.preventDefault();
+      downloadNoteFile(e.shiftKey ? 'brf' : 'txt');
+      return;
+    }
+
+    // Quick Contraction Search Modal: Ctrl+K / Cmd+K
+    if (keyLower === 'k' && !e.shiftKey) {
+      e.preventDefault();
+      openUebCheatModal();
+      return;
+    }
+
+    // Device Settings: Ctrl+, / Cmd+,
+    if (e.key === ',' && !e.shiftKey) {
+      e.preventDefault();
+      openSettingsModal('sound');
+      return;
+    }
+
+    // Clear All Buffer: Ctrl+Backspace / Cmd+Backspace
+    if (e.key === 'Backspace' || e.key === 'Delete') {
+      e.preventDefault();
+      triggerButtonSelectorVisual('button[onclick="confirmClearAll()"]');
+      confirmClearAll();
+      return;
+    }
+
+    // macOS Cmd+Left / Cmd+Right -> Start / End of buffer
+    if (e.metaKey && e.key === 'ArrowLeft') {
+      e.preventDefault();
+      triggerButtonSelectorVisual('button[onclick="setCursorPos(0)"]');
+      setCursorPos(0);
+      return;
+    }
+    if (e.metaKey && e.key === 'ArrowRight') {
+      e.preventDefault();
+      triggerButtonSelectorVisual('button[onclick="setCursorPos(currentFullText.length)"]');
+      setCursorPos(currentFullText.length);
+      return;
+    }
+
+    // Windows/Linux Ctrl+Left / Ctrl+Right -> Jump by Word
+    if (e.ctrlKey && !e.metaKey && e.key === 'ArrowLeft') {
+      e.preventDefault();
+      triggerButtonSelectorVisual('button[onclick="sendCmd(\'word_left\')"]');
+      sendCmd('word_left');
+      return;
+    }
+    if (e.ctrlKey && !e.metaKey && e.key === 'ArrowRight') {
+      e.preventDefault();
+      triggerButtonSelectorVisual('button[onclick="sendCmd(\'word_right\')"]');
+      sendCmd('word_right');
+      return;
+    }
+
+    return;
+  }
+
+  // 2. Alt / Option Shortcuts (uses e.code so macOS Option symbols work reliably)
+  if (e.altKey && !mod) {
+    // macOS Option+Left / Option+Right -> Jump by Word
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      triggerButtonSelectorVisual('button[onclick="sendCmd(\'word_left\')"]');
+      sendCmd('word_left');
+      return;
+    }
+    if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      triggerButtonSelectorVisual('button[onclick="sendCmd(\'word_right\')"]');
+      sendCmd('word_right');
+      return;
+    }
+
+    // Select Current Word: Alt+W / Option+W
+    if (e.code === 'KeyW') {
+      e.preventDefault();
+      triggerButtonSelectorVisual('button[onclick="sendCmd(\'select_word\')"]');
+      sendCmd('select_word');
+      return;
+    }
+
+    // Speak Full Text or Selection: Alt+S / Option+S
+    if (e.code === 'KeyS') {
+      e.preventDefault();
+      triggerButtonSelectorVisual('#tts-btn');
+      speakFullTextOrSelection();
+      return;
+    }
+
+    // Pause / Resume TTS: Alt+P / Option+P
+    if (e.code === 'KeyP') {
+      e.preventDefault();
+      triggerButtonSelectorVisual('#tts-pause-btn');
+      toggleTtsPauseResume();
+      return;
+    }
+
+    // Repeat Last TTS Utterance: Alt+R / Option+R
+    if (e.code === 'KeyR') {
+      e.preventDefault();
+      triggerButtonSelectorVisual('button[onclick="repeatLastSpeech()"]');
+      repeatLastSpeech();
+      return;
+    }
+
+    // Toggle Braille Pattern LCD Mode: Alt+B / Option+B
+    if (e.code === 'KeyB') {
+      e.preventDefault();
+      setBrailleLcdMode(!currentShowBrailleLcd);
+      return;
+    }
+
+    // Cycle Contraction Language (UEB G2 / Filipino / G1): Alt+C / Option+C
+    if (e.code === 'KeyC') {
+      e.preventDefault();
+      triggerButtonSelectorVisual('button[onclick="cycleContractionLang()"]');
+      cycleContractionLang();
+      return;
+    }
+
+    // Alt+1..4 -> Switch Decks | Alt+Shift+1..4 -> Select Memory Slots 1..4
+    const digitMatch = e.code.match(/^Digit([1-4])$/);
+    if (digitMatch) {
+      e.preventDefault();
+      const num = parseInt(digitMatch[1], 10);
+      if (e.shiftKey) {
+        selectMemorySlot(num);
+      } else {
+        goToDeck(num - 1);
+      }
+      return;
+    }
+
+    return;
+  }
+
+  // 3. Unmodified Navigation & Deck Shortcuts
+  if (e.key === 'Home') {
+    e.preventDefault();
+    triggerButtonSelectorVisual('button[onclick="setCursorPos(0)"]');
+    setCursorPos(0);
+    return;
+  }
+  if (e.key === 'End') {
+    e.preventDefault();
+    triggerButtonSelectorVisual('button[onclick="setCursorPos(currentFullText.length)"]');
+    setCursorPos(currentFullText.length);
+    return;
+  }
+  if (e.key === '[') {
+    e.preventDefault();
+    stepDeck(-1);
+    return;
+  }
+  if (e.key === ']') {
+    e.preventDefault();
+    stepDeck(1);
+    return;
+  }
+
+  // 4. Primary 6-Dot Braille Keypad & Control Keys
   const keyMap = {
     '8': '2', 'f': '2', 'F': '2',
     '5': '5', 'd': '5', 'D': '5',
@@ -5150,17 +5608,6 @@ document.addEventListener('keydown', (e) => {
     '1': 'A',
     '7': 'B'
   };
-
-  if (e.key === '[') {
-    e.preventDefault();
-    stepDeck(-1);
-    return;
-  }
-  if (e.key === ']') {
-    e.preventDefault();
-    stepDeck(1);
-    return;
-  }
 
   const mappedKey = keyMap[e.key];
   if (!mappedKey) return;

@@ -1,4 +1,5 @@
 #include <Keypad.h>
+#include <cstdarg>
 #include <LiquidCrystal_I2C.h>
 #include <LittleFS.h>
 #include <cstring>
@@ -17,7 +18,7 @@
 #include <HTTPUpdate.h>
 #include <HTTPClient.h>
 #include <vector>
-#define FIRMWARE_VERSION "1.0.8.5"
+#define FIRMWARE_VERSION "1.0.8.6"
 
 Preferences prefs;
 uint32_t bootId = 0;
@@ -43,6 +44,9 @@ byte pendingSymbolPrefix = 0;
 
 String lcdBannerLine0 = "";
 String lcdBannerLine1 = "";
+
+String serialLogBuffer = "";
+const size_t MAX_LOG_BUFFER_SIZE = 4096;
 
 struct BrailleDisplayCell {
   char ch;
@@ -250,7 +254,8 @@ void successTone();
 void otaStartTone();
 void otaCompleteTone();
 void recomputeBufferBraille();
-
+void logSerial(const String &msg);
+void logSerialf(const char *format, ...);
 
 unsigned long lcdBannerUntil = 0;
 volatile bool pendingApConnectBanner = false;
@@ -1213,17 +1218,17 @@ void updateLCDMode() {
 
 void setupLittleFS() {
     if (!LittleFS.begin(true)) {
-        Serial.println("LittleFS Mount Failed! Attempting force format...");
+        logSerial("LittleFS Mount Failed! Attempting force format...");
         if (LittleFS.format()) {
-            Serial.println("LittleFS formatted successfully.");
+            logSerial("LittleFS formatted successfully.");
             if (LittleFS.begin(true)) {
-                Serial.println("LittleFS mounted after formatting!");
+                logSerial("LittleFS mounted after formatting!");
                 return;
             }
         }
-        Serial.println("Error: Failed to initialize LittleFS!");
+        logSerial("Error: Failed to initialize LittleFS!");
     } else {
-        Serial.println("LittleFS mounted successfully.");
+        logSerial("LittleFS mounted successfully.");
     }
 }
 
@@ -1244,8 +1249,9 @@ void saveLineToEEPROM() {
     if (file) {
         file.print(fullBuffer);
         file.close();
+        logSerialf("[MEM] Saved %d chars to /buffer.txt", fullBuffer.length());
     } else {
-        Serial.println("Failed to open file for writing");
+        logSerial("Failed to open file for writing");
         return;
     }
 
@@ -1324,6 +1330,7 @@ void loadLineFromEEPROM() {
 
     fullBuffer = fullBuffer.substring(0, cursorPos) + chunk + fullBuffer.substring(cursorPos);
     cursorPos += insertLen;
+    logSerialf("[MEM] Loaded %d chars from /buffer.txt", loaded.length());
     recomputeBufferBraille();
 
     scrollWindow();
@@ -1802,12 +1809,14 @@ void handleApiVerifyPin() {
       wakeLcdOnActivity();
       String msg = server.hasArg("msg") ? server.arg("msg") : "Device Connected";
       String sub = server.hasArg("sub") ? server.arg("sub") : "Web App Linked  ";
+      logSerial("[SEC] PIN verified from Web UI");
       connectionTone();
       showLcdBanner(msg, sub, 2000);
       server.send(200, "application/json", "{\"status\":\"success\",\"msg\":\"Connected to Braillify!\"}");
       return;
     }
   }
+  logSerial("[SEC] Failed PIN verification attempt");
   server.send(401, "application/json", "{\"status\":\"error\",\"msg\":\"Incorrect PIN\"}");
 }
 
@@ -1832,12 +1841,14 @@ void handleApiResetPin() {
 
     if (ans == storedAns && newPin.length() == 4) {
       if (saveSecurityPreferences(newPin, secQuestion, secAnswer)) {
+        logSerial("[SEC] Device PIN reset via security question");
         connectionTone();
         server.send(200, "application/json", "{\"status\":\"success\",\"msg\":\"PIN reset successfully!\"}");
         return;
       }
     }
   }
+  logSerial("[SEC] Failed PIN reset attempt");
   server.send(400, "application/json", "{\"status\":\"error\",\"msg\":\"Invalid security answer or PIN format\"}");
 }
 
@@ -1852,7 +1863,9 @@ void handleApiSaveSecurity() {
 
   if (targetPin.length() == 4 && server.hasArg("secQ") && server.hasArg("secA")) {
     if (saveSecurityPreferences(targetPin, server.arg("secQ"), server.arg("secA"))) {
+      logSerial("[SEC] Security PIN and recovery question updated");
       server.send(200, "application/json", "{\"status\":\"success\",\"msg\":\"Security preferences saved!\"}");
+      successTone();
       return;
     }
   }
@@ -1860,9 +1873,37 @@ void handleApiSaveSecurity() {
   server.send(400, "application/json", "{\"status\":\"error\",\"msg\":\"Invalid PIN or security fields\"}");
 }
 
+void appendLogBuffer(const String &line) {
+  Serial.println(line);
+  serialLogBuffer += line + "\n";
+  if (serialLogBuffer.length() > MAX_LOG_BUFFER_SIZE) {
+    serialLogBuffer.remove(0, serialLogBuffer.length() - MAX_LOG_BUFFER_SIZE);
+  }
+}
+
+void logSerial(const String &msg) {
+  char ts[16];
+  unsigned long now = millis();
+  snprintf(ts, sizeof(ts), "[%lu.%lus] ", now / 1000, (now % 1000) / 100);
+  appendLogBuffer(String(ts) + msg);
+}
+
+void logSerialf(const char *format, ...) {
+  char buf[256];
+  va_list args;
+  va_start(args, format);
+  vsnprintf(buf, sizeof(buf), format, args);
+  va_end(args);
+
+  String msg(buf);
+  msg.trim();
+  logSerial(msg);
+}
+
 void handleApiFactoryReset() {
   loadSecurityPreferences();
   if (server.hasArg("pin") && server.arg("pin") == devicePin) {
+    logSerial("[SEC] Factory reset authorized; erasing NVS & LittleFS...");
     server.send(200, "application/json", "{\"status\":\"Factory reset authorized. Resetting ESP32...\"}");
 
     lcd.clear();
@@ -2093,6 +2134,7 @@ void handleApiSlot() {
       lcd.setCursor(0, 0);
       showLcdBanner("Saved Slot " + String(slot) + "    ", "Memory Updated  ", 1200);
       saveTone();
+      logSerialf("[MEM] Saved %d chars to %s", fullBuffer.length(), path.c_str());
       smartDelay(700);
       updateLCDMode();
     }
@@ -2121,6 +2163,7 @@ void handleApiSlot() {
 
     lcd.setCursor(0, 0);
     lcd.print("Loaded Slot " + String(slot) + "   ");
+    logSerialf("[MEM] Loaded %d chars from %s", loaded.length(), path.c_str());
     loadTone();
 
     int barWidth = 16;
@@ -2225,6 +2268,7 @@ void forgetWifi(String ssid) {
 void startWifiConnection(const String& ssid, const String& pass) {
   wifiSSID = ssid;
   wifiPass = pass;
+  logSerialf("[WIFI] Connecting to '%s'...", wifiSSID.c_str());
   
   WiFi.disconnect(false);
   delay(100);
@@ -2238,6 +2282,7 @@ void startWifiConnection(const String& ssid, const String& pass) {
 
 void startNextAutoConnect() {
   if (knownWifis.empty()) {
+    logSerial("[WIFI] No saved networks; staying in AP mode");
     wifiStatusMsg = "AP Mode Active (192.168.4.1)";
     isConnecting = false;
     autoConnectIndex = -1;
@@ -2246,6 +2291,7 @@ void startNextAutoConnect() {
   
   autoConnectIndex++;
   if (autoConnectIndex >= (int)knownWifis.size()) {
+    logSerial("[WIFI] All saved networks unreachable; falling back to AP mode");
     // Attempted all saved networks; none were reachable
     autoConnectIndex = -1;
     isConnecting = false;
@@ -2278,6 +2324,7 @@ void checkWifiStatus() {
           wifiLostStart = 0;
           wifiConnected = false;
           wifiStatusMsg = "Connection lost. Switching...";
+          logSerial("[WIFI] Connection lost; retrying saved networks...");
           updateLCDMode();
           redrawLCDLine();
           autoConnectWifi();
@@ -2296,6 +2343,8 @@ void checkWifiStatus() {
     autoConnectIndex = -1;
     wifiStatusMsg = "Connected to: " + WiFi.SSID() + " (" + WiFi.localIP().toString() + ")";
     wifiConnected = true;
+    logSerialf("[WIFI] Connected to '%s' | IP: %s | RSSI: %d dBm",
+               WiFi.SSID().c_str(), WiFi.localIP().toString().c_str(), WiFi.RSSI());
 
     modeTone();
     showLcdBanner("WiFi Connected  ", WiFi.SSID(), 2000);
@@ -2308,6 +2357,8 @@ void checkWifiStatus() {
                    (WiFi.status() == WL_CONNECT_FAILED || WiFi.status() == WL_NO_SSID_AVAIL);
 
   if (isTimedOut || hasFailed) {
+    logSerialf("[WIFI] Connection to '%s' failed (status=%d, timeout=%d)",
+               wifiSSID.c_str(), (int)WiFi.status(), isTimedOut ? 1 : 0);
     if (autoConnectIndex >= 0) {
       WiFi.disconnect(false);
       delay(100);
@@ -2385,6 +2436,7 @@ void handleApiForgetWifi() {
     String targetSSID = server.arg("ssid");
     
     forgetWifi(targetSSID);
+    logSerialf("[WIFI] Forgot saved network '%s'", targetSSID.c_str());
 
     if (WiFi.SSID() == targetSSID || wifiSSID == targetSSID || WiFi.status() == WL_CONNECTED) {
       isConnecting = false;
@@ -2435,7 +2487,7 @@ void handleApiScan() {
   if (scanState == WIFI_SCAN_FAILED || scanState < 0) {
     WiFi.mode(WIFI_AP_STA);
     WiFi.scanDelete();
-    Serial.println("[WiFi] Starting async scan...");
+    logSerial("[WiFi] Starting async scan...");
     // async = true so WebServer keeps servicing sockets during channel hops
     WiFi.scanNetworks(true, false, false, 120);
     server.sendHeader("Access-Control-Allow-Origin", "*");
@@ -2443,7 +2495,7 @@ void handleApiScan() {
     return;
   }
 
-  Serial.printf("[WiFi] Scan finished. Result n = %d\n", scanState);
+  logSerialf("[WIFI] Scan finished (%d networks found)", scanState);
 
   String json = "[";
   bool first = true;
@@ -2468,6 +2520,7 @@ void handleApiFinishSetup() {
   isSetupDone = true;
   prefs.putBool("setupDone", true);
   prefs.end();
+  logSerial("[SYS] First-time setup wizard completed");
   server.send(200, "application/json", "{\"status\":\"Setup completed!\"}");
   showLcdBanner("Setup Complete! ", "Braillify Ready ", 2000);
 }
@@ -2610,6 +2663,7 @@ void handleApiPower() {
 void handleApiReboot() {
   server.send(200, "application/json", "{\"status\":\"ESP32 is rebooting...\"}");
   wakeLcdOnActivity();
+  logSerial("[SYS] Reboot requested via Web UI");
   showLcdBanner("Braillify is   ", "Rebooting...", 2000);
   shutdownTone();
   smartDelay(1000);
@@ -2806,6 +2860,7 @@ void updateFirmwareFromGitHub(const String& binUrl) {
     lcd.clear();
     wakeLcdOnActivity();
     showLcdBanner(" Connect to     ", " internet first ", 2000);
+    logSerial("[OTA] Boot update check skipped (offline)");
     errorTone();
     updateLCDMode();
     redrawLCDLine();
@@ -2815,6 +2870,7 @@ void updateFirmwareFromGitHub(const String& binUrl) {
   lcd.clear();
   lcd.setCursor(0, 0);
   lcd.print(" Checking update");
+  logSerial("[OTA] Checking GitHub for boot auto-update...");
   lcd.setCursor(0, 1);
   lcd.print(" v" FIRMWARE_VERSION " ... ");
   scanTone();
@@ -2844,6 +2900,7 @@ void updateFirmwareFromGitHub(const String& binUrl) {
     lcd.clear();
     lcd.setCursor(0, 0);
     lcd.print(" Already Up-to- ");
+    logSerialf("[OTA] Firmware v%s is up to date (remote: '%s')", FIRMWARE_VERSION, latestVersion.c_str());
     lcd.setCursor(0, 1);
     lcd.print(" Date! (v" FIRMWARE_VERSION ") ");
     sound(2000, 100);
@@ -2854,7 +2911,7 @@ void updateFirmwareFromGitHub(const String& binUrl) {
     updateLCDMode();
     return;
   }
-
+  logSerialf("[OTA] Newer firmware available: v%s -> v%s", FIRMWARE_VERSION, latestVersion.c_str());
   lcd.clear();
   lcd.setCursor(0, 0);
   lcd.print(" Downloading... ");
@@ -2874,6 +2931,7 @@ void updateFirmwareFromGitHub(const String& binUrl) {
 
   String targetPayloadUrl = (binUrl.length() > 0) ? binUrl : "https://github.com/Cadlaxa/Braillify/releases/latest/download/firmware.bin";
   t_httpUpdate_return ret = httpUpdate.update(client, targetPayloadUrl);
+  logSerialf("[OTA] Manual GitHub update started (current v%s)", FIRMWARE_VERSION);
 
   switch (ret) {
     case HTTP_UPDATE_FAILED:
@@ -2883,6 +2941,7 @@ void updateFirmwareFromGitHub(const String& binUrl) {
       lcd.setCursor(0, 1);
       lcd.print(" Err: ");
       lcd.print(httpUpdate.getLastError());
+      logSerialf("[OTA] Update failed (%d): %s", httpUpdate.getLastError(), httpUpdate.getLastErrorString().c_str());
       lcd.print(" ");
       errorTone();
       wakeLcdOnActivity();
@@ -2894,6 +2953,7 @@ void updateFirmwareFromGitHub(const String& binUrl) {
       lcd.setCursor(0, 0);
       wakeLcdOnActivity();
       lcd.print(" No New Version ");
+      logSerial("[OTA] No new update available");
       smartDelay(2000);
       break;
 
@@ -2904,6 +2964,7 @@ void updateFirmwareFromGitHub(const String& binUrl) {
       lcd.print(" Update Success!");
       lcd.setCursor(0, 1);
       lcd.print(" Rebooting...   ");
+      logSerial("[OTA] Update succeeded; rebooting...");
       shutdownTone();
       smartDelay(2000);
       ESP.restart();
@@ -2961,16 +3022,18 @@ void setup() {
   Wire.begin();
   Wire.setClock(400000);
   
+  logSerialf("[BOOT] Braillify v%s starting (Boot ID: %lu)", FIRMWARE_VERSION, (unsigned long)bootId);
+
   for (byte addr = 1; addr < 127; addr++) {
     Wire.beginTransmission(addr);
     if (Wire.endTransmission() == 0) {
-      Serial.printf("Found I2C device at 0x%02X\n", addr);
+      logSerialf("[I2C] Found device at 0x%02X", addr);
     }
   }
 
   Wire.beginTransmission(I2C_ADDR);
   byte i2cErr = Wire.endTransmission();
-  Serial.printf("LCD at 0x%02X status (0 = OK): %d\n", I2C_ADDR, i2cErr);
+  logSerialf("[I2C] LCD at 0x%02X status: %d (0 = OK)", I2C_ADDR, i2cErr);
 
   lcd.init();
   lcd.backlight();
@@ -2998,6 +3061,12 @@ void setup() {
   lcdTimeoutSec = prefs.getULong("lcdTimeout", 0);
   prefs.end();
   loadSecurityPreferences();
+  logSerialf("[SYS] Prefs loaded: setupDone=%d, pinSet=%d, contraction=%d, autoUpdate=%d, timeout=%lus",
+              isSetupDone ? 1 : 0,
+              devicePin.length() == 4 ? 1 : 0,
+              contractionMode,
+              autoUpdateOnBoot ? 1 : 0,
+              lcdTimeoutSec);
   applyBrightness(lcdBrightness);
   lastActivityMillis = millis();
 
@@ -3019,6 +3088,7 @@ void setup() {
   WiFi.softAP("Braillify", "", 1, 0, 4);
   delay(100);
   WiFi.softAPConfig(apIP, apIP, IPAddress(255, 255, 255, 0));
+  logSerialf("[WIFI] SoftAP 'Braillify' active at %s", WiFi.softAPIP().toString().c_str());
 
   // Start DNS & mDNS
   dnsServer.setErrorReplyCode(DNSReplyCode::NoError);
@@ -3026,10 +3096,23 @@ void setup() {
 
   if (MDNS.begin("braillify")) {
     MDNS.addService("http", "tcp", 80);
-    Serial.println("mDNS responder started: http://braillify.local");
+    logSerial("mDNS responder started: http://braillify.local");
   } else {
-    Serial.println("Error setting up mDNS responder!");
+    logSerial("Error setting up mDNS responder!");
   }
+
+  server.on("/api/logs", HTTP_GET, []() {
+    if (!isAuthorized()) {
+      server.send(401, "application/json", "{\"error\":\"Unauthorized\"}");
+      return;
+    }
+    if (server.hasArg("clear") && server.arg("clear") == "1") {
+      serialLogBuffer = "";
+      logSerial("[SYS] Log buffer cleared by user");
+    }
+    server.sendHeader("Cache-Control", "no-store");
+    server.send(200, "text/plain", serialLogBuffer);
+  });
 
   // Register WebServer routes (single registration per route)
   server.on("/", HTTP_GET, handleCaptivePortal);
@@ -3123,6 +3206,7 @@ void setup() {
     }
 
     String tag = server.hasArg("tag") ? server.arg("tag") : "OTA";
+    logSerialf("[OTA] Flashing release tag '%s' from %s", tag.c_str(), binUrl.c_str());
 
     lcd.clear();
     lcd.setCursor(0, 0);
@@ -3180,12 +3264,14 @@ void setup() {
       lcd.print(" Write Error    ");
       errorTone();
       server.send(500, "text/plain", "Firmware write or verification error.");
+      logSerialf("[OTA] Flash write/verify failed (written=%u/%d, err=%u)",
+                 (unsigned int)written, contentLen, Update.getError());
       smartDelay(2000);
       updateLCDMode();
       redrawLCDLine();
       return;
     }
-
+    logSerialf("[OTA] Flash complete (%u bytes); rebooting...", (unsigned int)written);
     lcd.clear();
     lcd.setCursor(0, 0);
     lcd.print(" Update Success!");
@@ -3211,9 +3297,10 @@ void setup() {
     if (!isAuthorized()) return;
     HTTPUpload& upload = server.upload();
     if (upload.status == UPLOAD_FILE_START) {
-      Serial.printf("Update Firmware: %s\n", upload.filename.c_str());
+      logSerialf("[OTA] Local upload started: %s", upload.filename.c_str());
       Update.clearError();
       if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) {
+        logSerialf("[OTA] Update.begin failed (err=%u)", Update.getError());
         Update.printError(Serial);
       }
     } else if (upload.status == UPLOAD_FILE_WRITE) {
@@ -3223,12 +3310,11 @@ void setup() {
         }
       }
     } else if (upload.status == UPLOAD_FILE_END) {
-      if (!Update.hasError()) {
-        if (Update.end(true)) {
-          Serial.printf("Update Success: %u bytes\n", upload.totalSize);
-        } else {
-          Update.printError(Serial);
-        }
+      if (!Update.hasError() && Update.end(true)) {
+        logSerialf("[OTA] Local upload success (%u bytes)", upload.totalSize);
+      } else {
+        logSerialf("[OTA] Local upload failed (err=%u)", Update.getError());
+        Update.printError(Serial);
       }
     }
   });
@@ -3439,6 +3525,7 @@ char getHeldKey() {
 void loop() {
   if (pendingApConnectBanner) {
     pendingApConnectBanner = false;
+    logSerialf("[WIFI] SoftAP client connected (total clients: %d)", WiFi.softAPgetStationNum());
     modeTone();
     showLcdBanner("Device Connected", "AP Client Linked", 2500);
   }
@@ -3454,6 +3541,7 @@ void loop() {
       isLcdInStandby = true;
       ledcWrite(1, 0);
       lcd.noBacklight();
+      logSerial("[SYS] LCD entered standby");
     }
   }
 
