@@ -8,6 +8,7 @@
 #include <WiFi.h>
 #include <WebServer.h>
 #include <DNSServer.h>
+#include <esp_netif.h>
 #include <ESPmDNS.h>
 #include "web_pages.h"
 #include "update_page.h"
@@ -18,7 +19,7 @@
 #include <HTTPUpdate.h>
 #include <HTTPClient.h>
 #include <vector>
-#define FIRMWARE_VERSION "1.0.8.6"
+#define FIRMWARE_VERSION "1.0.8.7"
 
 Preferences prefs;
 uint32_t bootId = 0;
@@ -93,7 +94,8 @@ void buildBrailleGlyph(uint8_t bits, uint8_t glyph[8]) {
 // Web Server & Captive Portal DNS
 WebServer server(80);
 DNSServer dnsServer;
-const char* PORTAL_URL = "http://braillify.local/";
+const char* IP_PORTAL_URL = "http://192.168.4.1/";
+const char* LOCAL_PORTAL_URL = "http://braillify.local/";
 const byte DNS_PORT = 53;
 const IPAddress apIP(192, 168, 4, 1);
 bool autoUpdateOnBoot = true;
@@ -256,6 +258,19 @@ void otaCompleteTone();
 void recomputeBufferBraille();
 void logSerial(const String &msg);
 void logSerialf(const char *format, ...);
+
+void configureSoftApDhcpDns() {
+  esp_netif_t* apNetif = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+  if (!apNetif) return;
+  esp_netif_dhcps_stop(apNetif);
+  esp_netif_dns_info_t dnsInfo;
+  dnsInfo.ip.u_addr.ip4.addr = static_cast<uint32_t>(apIP);
+  dnsInfo.ip.type = ESP_IPADDR_TYPE_V4;
+  esp_netif_set_dns_info(apNetif, ESP_NETIF_DNS_MAIN, &dnsInfo);
+  dhcps_offer_t opt = OFFER_DNS;
+  esp_netif_dhcps_option(apNetif, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER, &opt, sizeof(opt));
+  esp_netif_dhcps_start(apNetif);
+}
 
 unsigned long lcdBannerUntil = 0;
 volatile bool pendingApConnectBanner = false;
@@ -924,7 +939,11 @@ void checkBootAutoUpdate() {
   String manifestUrl = "https://github.com/Cadlaxa/Braillify/releases/latest/download/manifest.json";
   if (http.begin(client, manifestUrl)) {
     http.addHeader("User-Agent", "Braillify-ESP32");
+    dnsServer.processNextRequest();
+    server.handleClient();
     int code = http.GET();
+    dnsServer.processNextRequest();
+    server.handleClient();
     if (code == HTTP_CODE_OK) {
       latestVersion = extractJsonStringField(http.getString(), "version");
     }
@@ -1900,6 +1919,182 @@ void logSerialf(const char *format, ...) {
   logSerial(msg);
 }
 
+String readJsonStringFromStream(WiFiClient* stream, int maxLen) {
+  String out = "";
+  out.reserve(min(maxLen, 128));
+  unsigned long start = millis();
+  while (millis() - start < 4000) {
+    if (!stream->available()) {
+      if (!stream->connected()) break;
+      delay(1);
+      continue;
+    }
+    start = millis();
+    char c = (char)stream->read();
+    if (c == '"') break;
+    if (c == '\\') {
+      while (!stream->available() && stream->connected() && millis() - start < 1000) delay(1);
+      if (!stream->available()) break;
+      char esc = (char)stream->read();
+      if (esc == 'n') c = '\n';
+      else if (esc == 'r') c = '\r';
+      else if (esc == 't') c = '\t';
+      else c = esc;
+    }
+    if ((int)out.length() < maxLen) {
+      out += c;
+    }
+  }
+  return out;
+}
+
+void handleApiGithubReleases() {
+  if (!isAuthorized()) {
+    server.send(401, "application/json", "{\"error\":\"Unauthorized\"}");
+    return;
+  }
+  if (WiFi.status() != WL_CONNECTED) {
+    server.send(503, "application/json", "{\"error\":\"ESP32 is not connected to Wi-Fi\"}");
+    return;
+  }
+
+  WiFiClientSecure client;
+  client.setInsecure();
+  client.setTimeout(6);
+
+  HTTPClient http;
+  http.useHTTP10(true);
+  http.setConnectTimeout(5000);
+  http.setTimeout(6000);
+  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+
+  String apiUrl = "https://api.github.com/repos/Cadlaxa/Braillify/releases?per_page=8";
+  if (!http.begin(client, apiUrl)) {
+    server.send(502, "application/json", "{\"error\":\"Failed to connect to GitHub\"}");
+    return;
+  }
+  http.addHeader("User-Agent", "Braillify-ESP32");
+  http.addHeader("Accept", "application/vnd.github+json");
+
+  int httpCode = http.GET();
+  if (httpCode != HTTP_CODE_OK) {
+    http.end();
+    server.send(502, "application/json", "{\"error\":\"GitHub API HTTP " + String(httpCode) + "\"}");
+    return;
+  }
+
+  WiFiClient* stream = http.getStreamPtr();
+  String outJson = "[";
+  int emittedCount = 0;
+
+  bool isObjStack[16] = { false };
+  int depth = -1;
+  bool expectingKey = false;
+  bool inAssets = false;
+  int assetsDepth = -1;
+  String currentKey = "";
+
+  String curTag = "", curName = "", curDate = "", curNotes = "", curBinUrl = "", curBinName = "", lastAssetName = "";
+  bool curDraft = false;
+
+  auto resetRelease = [&]() {
+    curTag = ""; curName = ""; curDate = ""; curNotes = "";
+    curBinUrl = ""; curBinName = ""; lastAssetName = "";
+    curDraft = false;
+  };
+
+  auto flushRelease = [&]() {
+    if (!curDraft && curTag.length() > 0 && curBinUrl.length() > 0) {
+      if (emittedCount > 0) outJson += ",";
+      outJson += "{";
+      outJson += "\"tag\":\"" + escapeJsonString(curTag) + "\",";
+      outJson += "\"name\":\"" + escapeJsonString(curName.length() > 0 ? curName : curTag) + "\",";
+      outJson += "\"date\":\"" + escapeJsonString(curDate) + "\",";
+      outJson += "\"notes\":\"" + escapeJsonString(curNotes) + "\",";
+      outJson += "\"binUrl\":\"" + escapeJsonString(curBinUrl) + "\",";
+      outJson += "\"binName\":\"" + escapeJsonString(curBinName) + "\"";
+      outJson += "}";
+      emittedCount++;
+    }
+    resetRelease();
+  };
+
+  unsigned long lastDataMs = millis();
+  while (millis() - lastDataMs < 5000) {
+    if (!stream->available()) {
+      if (!stream->connected()) break;
+      dnsServer.processNextRequest();
+      delay(1);
+      continue;
+    }
+    lastDataMs = millis();
+    char c = (char)stream->read();
+
+    if (c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == ':') continue;
+
+    if (c == '{') {
+      if (depth < 15) {
+        depth++;
+        isObjStack[depth] = true;
+        expectingKey = true;
+        if (depth == 1) resetRelease();
+      }
+    } else if (c == '[') {
+      if (depth < 15) {
+        depth++;
+        isObjStack[depth] = false;
+        expectingKey = false;
+        if (depth == 2 && currentKey == "assets") {
+          inAssets = true;
+          assetsDepth = depth;
+        }
+      }
+    } else if (c == '}' || c == ']') {
+      if (c == '}' && depth == 1) flushRelease();
+      if (inAssets && depth == assetsDepth) {
+        inAssets = false;
+        assetsDepth = -1;
+      }
+      if (depth >= 0) depth--;
+      expectingKey = false;
+    } else if (c == ',') {
+      if (depth >= 0) expectingKey = isObjStack[depth];
+    } else if (c == '"') {
+      int cap = (depth == 1 && !expectingKey && currentKey == "body") ? 280 : 256;
+      String val = readJsonStringFromStream(stream, cap);
+      if (expectingKey) {
+        currentKey = val;
+        expectingKey = false;
+      } else {
+        if (depth == 1) {
+          if (currentKey == "tag_name") curTag = val;
+          else if (currentKey == "name") curName = val;
+          else if (currentKey == "published_at") curDate = val.substring(0, min(10, (int)val.length()));
+          else if (currentKey == "body") curNotes = val;
+        } else if (inAssets && depth == 3) {
+          if (currentKey == "name") lastAssetName = val;
+          else if (currentKey == "browser_download_url") {
+            String lower = val;
+            lower.toLowerCase();
+            if (lower.endsWith(".bin")) {
+              curBinUrl = val;
+              curBinName = lastAssetName;
+            }
+          }
+        }
+      }
+    } else if (depth == 1 && !expectingKey && currentKey == "draft" && c == 't') {
+      curDraft = true;
+    }
+  }
+
+  http.end();
+  outJson += "]";
+  logSerialf("[OTA] Fetched %d GitHub releases for UI", emittedCount);
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", outJson);
+}
+
 void handleApiFactoryReset() {
   loadSecurityPreferences();
   if (server.hasArg("pin") && server.arg("pin") == devicePin) {
@@ -2376,20 +2571,25 @@ void checkWifiStatus() {
 }
 
 // ---------- Captive Portal & Web Server Endpoints ----------
-bool portalDismissed = false;
+bool isCaptiveAssistant() {
+  String ua = server.header("User-Agent");
+  return ua.indexOf("CaptiveNetworkSupport") >= 0;
+}
 
-void sendAppleSuccess() {
-  server.send(200, "text/html", "<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>");
+void sendRedirectTo(const char* targetUrl) {
+  server.sendHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+  server.sendHeader("Pragma", "no-cache");
+  server.sendHeader("Expires", "-1");
+  server.sendHeader("Location", targetUrl, true);
+  server.send(302, "text/plain", "");
 }
 
 void handleAppleCaptive() {
-  String ua = server.header("User-Agent");
-  if (ua.indexOf("CaptiveNetworkSupport") >= 0) {
-    sendAppleSuccess();
-    return;
-  }
-  server.sendHeader("Location", PORTAL_URL, true);
-  server.send(302, "text/plain", "");
+  sendRedirectTo(IP_PORTAL_URL);
+}
+
+void handleCaptiveRedirect() {
+  sendRedirectTo(isCaptiveAssistant() ? IP_PORTAL_URL : LOCAL_PORTAL_URL);
 }
 
 void handleCaptivePortal() {
@@ -2402,19 +2602,24 @@ void handleCaptivePortal() {
     return;
   }
 
-  if (host == "braillify.local" || host == "www.braillify.local" ||
-      host == "192.168.4.1" ||
-      host.indexOf("192.168.4.1") >= 0) {
+  // Redirect regular browsers from 192.168.4.1 to http://braillify.local/
+  if (host == "192.168.4.1" || host.startsWith("192.168.4.1:")) {
+    if (!isCaptiveAssistant()) {
+      sendRedirectTo(LOCAL_PORTAL_URL);
+      return;
+    }
+    server.sendHeader("Cache-Control", "no-cache, no-store, must-revalidate");
     server.send_P(200, "text/html", index_html);
-  } else {
-    server.sendHeader("Location", PORTAL_URL, true);
-    server.send(302, "text/plain", "");
+    return;
   }
-}
 
-void handleCaptiveRedirect() {
-  server.sendHeader("Location", PORTAL_URL, true);
-  server.send(302, "text/plain", "");
+  if (host == "braillify.local" || host == "www.braillify.local") {
+    server.sendHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+    server.send_P(200, "text/html", index_html);
+    return;
+  }
+
+  handleCaptiveRedirect();
 }
 
 void handleApiSavedWifis() {
@@ -2450,6 +2655,7 @@ void handleApiForgetWifi() {
       WiFi.mode(WIFI_AP_STA);
       WiFi.softAPConfig(apIP, apIP, IPAddress(255, 255, 255, 0));
       WiFi.softAP("Braillify", "");
+      configureSoftApDhcpDns();
       
       wifiStatusMsg = "AP Mode Active (192.168.4.1)";
     }
@@ -3085,9 +3291,10 @@ void setup() {
   WiFi.setTxPower(WIFI_POWER_15dBm);
   delay(100);
 
+  WiFi.softAPConfig(apIP, apIP, IPAddress(255, 255, 255, 0));
   WiFi.softAP("Braillify", "", 1, 0, 4);
   delay(100);
-  WiFi.softAPConfig(apIP, apIP, IPAddress(255, 255, 255, 0));
+  configureSoftApDhcpDns();
   logSerialf("[WIFI] SoftAP 'Braillify' active at %s", WiFi.softAPIP().toString().c_str());
 
   // Start DNS & mDNS
@@ -3122,6 +3329,7 @@ void setup() {
   server.on("/api/reset_pin", handleApiResetPin);
   server.on("/api/save_security", handleApiSaveSecurity);
   server.on("/api/factory_reset", handleApiFactoryReset);
+  server.on("/api/github/releases", HTTP_GET, handleApiGithubReleases);
 
   // Protected control & configuration endpoints
   server.on("/api/key", []() { if (!isAuthorized()) return server.send(401, "application/json", "{\"error\":\"Unauthorized\"}"); handleApiKey(); });

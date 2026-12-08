@@ -25,7 +25,7 @@ Braille to Text device for deciphering braille system to readable text format
 - [x] Send data to device (via blueetooth)
 - [x] Insert/delete function
 - [x] Accent markers
-- [ ] Context based punctuation markers (semi working)
+- [x] Context based punctuation markers (semi working)
 - [x] 5th sequence and other contractions 
 - [x] Save string to memory
 - [x] Load string from memory

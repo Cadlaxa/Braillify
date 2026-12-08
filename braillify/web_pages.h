@@ -10,11 +10,13 @@ const char index_html[] PROGMEM = R"rawliteral(
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="theme-color" id="theme-color-meta" content="#f4f5ff">
   <title>Braillify Web Controller</title>
 
   )rawliteral" BRAILLIFY_FAVICON_TAGS R"rawliteral(
   <style>
     :root {
+      color-scheme: light;
       --bg: #f4f5ff;
       --panel: #ffffff;
       --text: #111827;
@@ -410,7 +412,9 @@ const char index_html[] PROGMEM = R"rawliteral(
     }
 
     /* ---------- DARK MODE THEME ---------- */
+    html.dark-mode,
     body.dark-mode {
+      color-scheme: dark;
       --bg: #121418;
       --panel: #1c1d1f;
       --text: #f1f5f9;
@@ -423,11 +427,6 @@ const char index_html[] PROGMEM = R"rawliteral(
       --red: #f87171;
       --lcd-bg: #06281e;
       --lcd-text: #4ade80;
-    }
-
-    body.dark-mode * {
-      scrollbar-width: thin;
-      scrollbar-color: #475569 #0f172a;
     }
 
     body.dark-mode *::-webkit-scrollbar {
@@ -527,6 +526,12 @@ const char index_html[] PROGMEM = R"rawliteral(
     body.dark-mode .fc-dot-btn,
     body.dark-mode .wizard-dot {
       background: #334155;
+    }
+
+    body.dark-mode .fc-dot-btn.active,
+    body.dark-mode .v-dot.active {
+      background: var(--green);
+      color: var(--bg);
     }
 
     body.dark-mode .dot-key-sub,
@@ -1927,6 +1932,11 @@ function applyDarkModeState(enabled) {
     document.body.classList.toggle('dark-mode', enabled);
   }
 
+  const themeMeta = document.getElementById('theme-color-meta');
+  if (themeMeta) {
+    themeMeta.setAttribute('content', enabled ? '#121418' : '#f4f5ff');
+  }
+
   const icon = enabled ? '☀️' : '🌙';
   const title = enabled ? 'Switch to Light Mode' : 'Switch to Dark Mode';
 
@@ -3107,7 +3117,7 @@ function checkFlashcardAnswer(d) {
 
     if (typedChar === targetObj.ch) {
       if (targetObj.prefixBits === 60) fcAutoSubMode = 'num';
-      else if (targetObj.prefixBits === 24) fcAutoSubMode = 'spec';
+      else if (targetObj.prefixBits === 56) fcAutoSubMode = 'spec';
       else fcAutoSubMode = 'text';
 
       fcAdvancing = true;
@@ -3227,11 +3237,66 @@ function editSavedWifi(ssid, pass) {
   document.getElementById('wifi-pass').value = pass;
 }
 
-function forgetWifi(ssid) {
-  if (confirm(`Forget saved network "${ssid}"?`)) {
-    fetch(withPin('/api/wifi/forget?ssid=' + encodeURIComponent(ssid)))
-      .then(r => r.json())
-      .then(() => loadSavedWifis());
+let wifiStateEpoch = 0;
+
+function resetWifiUI(forgottenSsid = '') {
+  const statusEl = document.getElementById('wifi-status-label');
+  if (statusEl) {
+    statusEl.innerText = 'AP Mode Active (192.168.4.1)';
+  }
+
+  const ssidInput = document.getElementById('wifi-ssid');
+  const passInput = document.getElementById('wifi-pass');
+  if (ssidInput && (!forgottenSsid || ssidInput.value === forgottenSsid)) {
+    ssidInput.value = '';
+    if (passInput) passInput.value = '';
+  }
+
+  updateWifiSignalUI(false, -100);
+}
+
+async function forgetWifi(ssid) {
+  if (!ssid) return;
+
+  const currentEpoch = ++wifiStateEpoch;
+  wifiBusyUntil = Date.now() + 8000;
+  inFlightCmdCount++;
+
+  const statusEl = document.getElementById('wifi-status-label');
+  if (statusEl) {
+    statusEl.innerText = `Forgetting ${ssid}...`;
+  }
+
+  try {
+    const res = await fetchWithTimeout(
+      withPin(`/api/wifi/forget?ssid=${encodeURIComponent(ssid)}`),
+      {},
+      5000
+    );
+
+    if (res.status === 401) {
+      syncPinLockState(true);
+      throw new Error('Unauthorized (PIN required)');
+    }
+    if (!res.ok) {
+      throw new Error('HTTP ' + res.status);
+    }
+
+    const data = await res.json().catch(() => ({}));
+    if (currentEpoch !== wifiStateEpoch) return;
+
+    resetWifiUI(ssid);
+    if (statusEl && data.status) {
+      statusEl.innerText = data.status;
+    }
+    await loadSavedWifis();
+  } catch (err) {
+    if (currentEpoch === wifiStateEpoch) {
+      resetWifiUI(ssid);
+      loadSavedWifis().catch(() => {});
+    }
+  } finally {
+    inFlightCmdCount = Math.max(0, inFlightCmdCount - 1);
   }
 }
 
@@ -4917,14 +4982,14 @@ function updateWifiSignalUI(connected, rssi) {
 const DEV_MODE =
   window.location.protocol === 'file:' ||
   new URLSearchParams(window.location.search).get('dev') === '1' ||
-  ['127.0.0.1', 'localhost'].includes(window.location.hostname);
+  ['127.0.0.1', 'localhost', '192.168.1.15'].includes(window.location.hostname);
 
 let currentBootId = null;
 let failedPollCount = 0;
 let isDeviceDisconnected = false;
 let pollTimer = null;
 let inFlightCmdCount = 0;
-const DISCONNECT_THRESHOLD = 3;
+const DISCONNECT_THRESHOLD = 2;
 
 function setDisconnectedState(disconnected, force = false) {
   if (DEV_MODE && !force) return;

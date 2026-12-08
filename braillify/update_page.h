@@ -420,54 +420,92 @@ const char update_html[] PROGMEM = R"rawliteral(<!DOCTYPE html>
     async function loadGitHubReleases() {
       ghSelect.disabled = true;
       ghFlashBtn.disabled = true;
-      ghSelect.innerHTML = '<option value="">Fetching releases from GitHub...</option>';
+      ghSelect.innerHTML = '<option value="">Checking releases...</option>';
       relMeta.style.display = 'none';
       relNotes.style.display = 'none';
 
+      let rawList = null;
+
+      // 1. Try direct GitHub API fetch from the browser first
       try {
-        const res = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases`);
-        if (!res.ok) throw new Error(`GitHub API HTTP ${res.status}`);
-        const raw = await res.json();
-
-        releasesData = raw
-          .map(rel => {
-            const binAsset = (rel.assets || []).find(a => a.name.toLowerCase().endsWith('.bin'));
-            return binAsset ? {
-              tag: rel.tag_name,
-              name: rel.name || rel.tag_name,
-              date: rel.published_at ? new Date(rel.published_at).toLocaleDateString() : '',
-              notes: (rel.body || 'No release notes provided.').trim(),
-              binUrl: binAsset.browser_download_url,
-              binName: binAsset.name,
-              binSize: binAsset.size
-            } : null;
-          })
-          .filter(Boolean);
-
-        if (releasesData.length === 0) {
-          ghSelect.innerHTML = '<option value="">No .bin releases found on GitHub</option>';
-          return;
-        }
-
-        ghSelect.innerHTML = '';
-        releasesData.forEach((rel, idx) => {
-          const cmp = compareVersions(rel.tag, CURRENT_VER);
-          let label = `${rel.tag}`;
-          if (idx === 0) label += ' (Latest)';
-          if (cmp === 0) label += ' [Installed]';
-          else if (cmp < 0) label += ' [Downgrade]';
-
-          const opt = document.createElement('option');
-          opt.value = String(idx);
-          opt.innerText = label;
-          ghSelect.appendChild(opt);
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 4000);
+        const ghRes = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases`, {
+          signal: controller.signal
         });
+        clearTimeout(timer);
+        if (ghRes.ok) {
+          const ghData = await ghRes.json();
+          if (Array.isArray(ghData) && ghData.length > 0) {
+            rawList = ghData;
+          }
+        }
+      } catch (e) {}
 
-        ghSelect.disabled = false;
-        onReleaseSelected();
-      } catch (err) {
-        ghSelect.innerHTML = '<option value="">Offline / Unable to fetch GitHub releases</option>';
+      // 2. Fallback to the ESP32 proxy (works when Braillify has Wi-Fi, e.g., in SoftAP mode)
+      if (!rawList) {
+        try {
+          const espRes = await fetch(withPin('/api/github/releases'));
+          if (espRes.ok) {
+            const espData = await espRes.json();
+            if (Array.isArray(espData) && espData.length > 0) {
+              rawList = espData;
+            }
+          }
+        } catch (err) {}
       }
+
+      if (!rawList) {
+        ghSelect.innerHTML = '<option value="">Offline / Unable to fetch GitHub releases</option>';
+        return;
+      }
+
+      releasesData = rawList
+        .map(rel => {
+          // Supports both raw GitHub API JSON and trimmed ESP32 JSON
+          if (rel.binUrl && rel.tag) {
+            return {
+              tag: rel.tag,
+              name: rel.name || rel.tag,
+              date: rel.date || '',
+              notes: (rel.notes || 'No release notes provided.').trim(),
+              binUrl: rel.binUrl,
+              binName: rel.binName || `${rel.tag}.bin`
+            };
+          }
+          const binAsset = (rel.assets || []).find(a => a.name.toLowerCase().endsWith('.bin'));
+          return binAsset ? {
+            tag: rel.tag_name,
+            name: rel.name || rel.tag_name,
+            date: rel.published_at ? new Date(rel.published_at).toLocaleDateString() : '',
+            notes: (rel.body || 'No release notes provided.').trim(),
+            binUrl: binAsset.browser_download_url,
+            binName: binAsset.name
+          } : null;
+        })
+        .filter(Boolean);
+
+      if (releasesData.length === 0) {
+        ghSelect.innerHTML = '<option value="">No .bin releases found on GitHub</option>';
+        return;
+      }
+
+      ghSelect.innerHTML = '';
+      releasesData.forEach((rel, idx) => {
+        const cmp = compareVersions(rel.tag, CURRENT_VER);
+        let label = `${rel.tag}`;
+        if (idx === 0) label += ' (Latest)';
+        if (cmp === 0) label += ' [Installed]';
+        else if (cmp < 0) label += ' [Downgrade]';
+
+        const opt = document.createElement('option');
+        opt.value = String(idx);
+        opt.innerText = label;
+        ghSelect.appendChild(opt);
+      });
+
+      ghSelect.disabled = false;
+      onReleaseSelected();
     }
 
     function onReleaseSelected() {
