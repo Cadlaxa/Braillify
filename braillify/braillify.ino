@@ -19,7 +19,7 @@
 #include <HTTPUpdate.h>
 #include <HTTPClient.h>
 #include <vector>
-#define FIRMWARE_VERSION "1.0.8.7"
+#define FIRMWARE_VERSION "1.0.8.8"
 
 Preferences prefs;
 uint32_t bootId = 0;
@@ -387,20 +387,29 @@ int buildBrailleDisplayStream(std::vector<BrailleDisplayCell>& out, int& mappedC
   mappedCursor = 0;
   int len = fullBuffer.length();
   bool inNumber = false;
+  bool inSpecial = false;
   bool inCapsWord = false;
+  bool cursorInNumber = false;
+  bool cursorInSpecial = false;
 
   auto pushCell = [&](char ch, uint8_t bits) {
     out.push_back({ch, bits});
   };
 
   for (int i = 0; i < len; i++) {
-    if (i == cursorPos) mappedCursor = out.size();
+    if (i == cursorPos) {
+      mappedCursor = out.size();
+      cursorInNumber = inNumber;
+      cursorInSpecial = inSpecial;
+    }
 
     char c = fullBuffer[i];
     uint8_t baseBits = fullBufferBraille[i];
 
+    // Space untriggers active NUMBER / SPECIAL / CAPS runs back to default AUTO (TEXT)
     if (c == ' ') {
       inNumber = false;
+      inSpecial = false;
       inCapsWord = false;
       pushCell(' ', 0);
       continue;
@@ -409,25 +418,42 @@ int buildBrailleDisplayStream(std::vector<BrailleDisplayCell>& out, int& mappedC
     bool isUpper = (c >= 'A' && c <= 'Z');
     bool isLower = (c >= 'a' && c <= 'z');
     bool isDigit = (c >= '0' && c <= '9');
+    bool isSpecial = (!isUpper && !isLower && !isDigit);
 
-    // 1. Numeric indicator (Dots 3-4-5-6 = 60)
+    // 1. Numeric indicator (Dots 3-4-5-6 = 60) — once per continuous number run
     if (isDigit) {
       if (!inNumber) {
         pushCell('#', 60);
         inNumber = true;
       }
+      inSpecial = false;
       inCapsWord = false;
       pushCell(c, baseBits);
       continue;
-    } else if (inNumber) {
-      // UEB: letters a-j right after digits need Grade 1 indicator (Dots 5-6 = 48)
-      if ((c >= 'a' && c <= 'j') || (c >= 'A' && c <= 'J')) {
-        pushCell('>', 48);
-      }
-      inNumber = false;
     }
 
-    // 2. Capitalization indicator (Dot 6 = 32, or 32+32 for ALL-CAPS word)
+    // 2. Special / Symbol indicator (Dots 4-5-6 = 56) — once per continuous symbol run
+    if (isSpecial) {
+      if (!inSpecial) {
+        pushCell('$', 56);
+        inSpecial = true;
+      }
+      inNumber = false;
+      inCapsWord = false;
+      pushCell(c, baseBits);
+      continue;
+    }
+
+    // 3. Letters (Word / Text)
+    // Emit Text indicator (Dots 5-6 = 48) ONLY when switching directly from NUMBER or SPECIAL
+    // without an intervening space
+    if (inNumber || inSpecial) {
+      pushCell('>', 48);
+    }
+    inNumber = false;
+    inSpecial = false;
+
+    // 4. Capitalization indicator (Dot 6 = 32, or 32+32 for ALL-CAPS word)
     if (isUpper) {
       if (!inCapsWord) {
         bool nextIsUpper = (i + 1 < len && fullBuffer[i + 1] >= 'A' && fullBuffer[i + 1] <= 'Z');
@@ -445,39 +471,30 @@ int buildBrailleDisplayStream(std::vector<BrailleDisplayCell>& out, int& mappedC
       // Capitals terminator mid-word
       pushCell('>', 48);
       inCapsWord = false;
-    } else if (!isLower) {
-      inCapsWord = false;
-    }
-
-    // 3. Special / two-cell UEB symbol prefixes
-    uint8_t symPrefix = 0;
-    if (c == '<' || c == '>' || c == '@') symPrefix = 8;
-    else if (c == '(' || c == ')' || c == '+' || c == '=' || c == '*') symPrefix = 16;
-    else if (c == '[' || c == ']' || c == '_' || c == '%') symPrefix = 40;
-    else if (c == '{' || c == '}' || c == '\\' || c == '#' || c == '$' || c == '&') symPrefix = 56;
-
-    if (symPrefix != 0) {
-      pushCell('$', symPrefix);
     }
 
     pushCell(c, baseBits);
   }
 
-  if (cursorPos >= len) mappedCursor = out.size();
+  if (cursorPos >= len) {
+    mappedCursor = out.size();
+    cursorInNumber = inNumber;
+    cursorInSpecial = inSpecial;
+  }
 
-  // 4. Show active/pending trigger right at the cursor before the next character is entered
+  // 5. Show active/pending trigger at the cursor before the next character is entered
   auto insertPendingAtCursor = [&](char ch, uint8_t bits) {
     out.insert(out.begin() + mappedCursor, {ch, bits});
     mappedCursor++;
   };
 
-  if (pendingSymbolPrefix != 0) {
+  if (pendingSymbolPrefix != 0 && !cursorInSpecial) {
     char ind = (pendingSymbolPrefix == 40 || pendingSymbolPrefix == 24) ? '-' : '$';
     insertPendingAtCursor(ind, pendingSymbolPrefix);
-  } else if (nextNumber || numberLock || (currentMode == AUTO && autoSubMode == NUMBER && !inNumber)) {
+  } else if (nextNumber || numberLock || (currentMode == AUTO && autoSubMode == NUMBER && !cursorInNumber)) {
     insertPendingAtCursor('#', 60);
     if (numberLock) insertPendingAtCursor('#', 60);
-  } else if (nextSpecial || specialLock || (currentMode == AUTO && autoSubMode == SPECIAL)) {
+  } else if (nextSpecial || specialLock || (currentMode == AUTO && autoSubMode == SPECIAL && !cursorInSpecial)) {
     insertPendingAtCursor('$', 56);
     if (specialLock) insertPendingAtCursor('$', 56);
   } else if (nextText || textLock) {
@@ -530,7 +547,7 @@ byte charToBraille(char c) {
       return brailleNumDots[i];
     }
   }
-  for (int i = 0; i < 20; i++) {
+  for (int i = 0; i < specialCount; i++) {
     if (strlen(specialOutput[i]) == 1 && specialOutput[i][0] == c) {
       return specialDots[i];
     }

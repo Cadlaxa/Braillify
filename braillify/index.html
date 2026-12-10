@@ -3099,7 +3099,7 @@ function checkFlashcardAnswer(d) {
     // Track sub-mode change if firmware switched on this indicator
     if (fcPrevBits === 48) fcAutoSubMode = 'text';
     else if (fcPrevBits === 60) fcAutoSubMode = 'num';
-    else if (fcPrevBits === 24) fcAutoSubMode = 'spec';
+    else if (fcPrevBits === 56) fcAutoSubMode = 'spec';
   }
 
   if (!fcAdvancing && currentLen > lastEvaluatedTextLen) {
